@@ -29,6 +29,7 @@ Contract methods that can fail return `Result<_, Error>`. Soroban exposes the en
 | Escrow | 19 | `DisputeNotActive` | `ERR_DISPUTE_NOT_ACTIVE` |
 | Escrow | 20 | `DisputeAlreadyResolved` | `ERR_DISPUTE_ALREADY_RESOLVED` |
 | Escrow | 21 | `InvalidResolutionOutcome` | `ERR_INVALID_RESOLUTION_OUTCOME` |
+| Escrow | 22 | `Paused` | `ERR_PAUSED` |
 | Dispute | 1 | `AlreadyInitialized` | `ERR_ALREADY_INITIALIZED` |
 | Dispute | 2 | `NotInitialized` | `ERR_NOT_INITIALIZED` |
 | Dispute | 3 | `DisputeNotFound` | `ERR_DISPUTE_NOT_FOUND` |
@@ -153,6 +154,14 @@ All standardized events use the PascalCase type names below in contract source a
 | `DeadlineSet` / `deadline_set` | `contract_id`, `milestone_id`, `actor` | `deadline` |
 | `DeadlineExpired` / `deadline_expired` | `contract_id`, `milestone_id`, `actor` | `deadline` |
 | `DeadlineExtended` / `deadline_extended` | `contract_id`, `milestone_id`, `actor` | `previous_deadline`, `new_deadline`, `was_expired` |
+| `ContractPaused` / `contract_paused` | `contract_id`, `actor` | `ledger`, `timestamp` |
+| `ContractUnpaused` / `contract_unpaused` | `contract_id`, `actor` | `ledger`, `timestamp` |
+| `PauseAuthorityChanged` / `pause_authority_changed` | `contract_id`, `actor` | `authority`, `ledger`, `timestamp` |
+
+Pause events are emitted only when the pause state changes. Repeated `pause` or
+`unpause` calls by the authorized authority succeed without emitting another
+event. `ERR_PAUSED` is returned by every escrow lifecycle mutation while paused;
+read-only methods remain available.
 
 Milestones require a future Unix timestamp deadline at initialization. After the
 deadline, the permissionless `auto_expire` call marks a funded, unfinished

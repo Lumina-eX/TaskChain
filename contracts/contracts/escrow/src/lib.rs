@@ -91,6 +91,8 @@ pub enum DataKey {
     MilestoneIds,
     EscrowBalance,
     Governance,
+    PauseAuthority,
+    Paused,
     PendingDeadline(u32),
     ExpiredFrom(u32),
     ResolvedToFreelancer(u32),
@@ -132,6 +134,8 @@ pub enum Error {
     DuplicateMilestoneId = 15,
     /// ERR_INSUFFICIENT_BALANCE
     InsufficientBalance = 16,
+    /// ERR_PAUSED
+    Paused = 22,
 }
 
 /// Standardized event schemas. Topics are indexed by Soroban RPC consumers;
@@ -308,6 +312,44 @@ pub struct DeadlineExtended {
     pub was_expired: bool,
 }
 
+#[contractevent]
+pub struct ContractPaused {
+    #[topic]
+    pub contract_id: Address,
+    #[topic]
+    pub actor: Address,
+    pub ledger: u32,
+    pub timestamp: u64,
+}
+
+#[contractevent]
+pub struct ContractUnpaused {
+    #[topic]
+    pub contract_id: Address,
+    #[topic]
+    pub actor: Address,
+    pub ledger: u32,
+    pub timestamp: u64,
+}
+
+#[contractevent]
+pub struct PauseAuthorityChanged {
+    #[topic]
+    pub contract_id: Address,
+    #[topic]
+    pub actor: Address,
+    pub authority: Address,
+    pub ledger: u32,
+    pub timestamp: u64,
+}
+
+fn ensure_not_paused(env: &Env) -> Result<(), Error> {
+    if env.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+        return Err(Error::Paused);
+    }
+    Ok(())
+}
+
 fn mark_milestone_expired(
     env: &Env,
     milestone_id: u32,
@@ -392,12 +434,14 @@ impl EscrowContract {
     pub fn initialize(
         env: Env,
         admin: Address,
+        pause_authority: Address,
         client: Address,
         freelancer: Address,
         arbiter: Address,
         token: Address,
         milestones: Vec<Milestone>,
     ) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         admin.require_auth();
 
         if env.storage().instance().has(&DataKey::Client) {
@@ -430,6 +474,8 @@ impl EscrowContract {
         }
 
         env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage().instance().set(&DataKey::PauseAuthority, &pause_authority);
+        env.storage().instance().set(&DataKey::Paused, &false);
         env.storage().instance().set(&DataKey::Version, &1u32);
         env.storage().instance().set(&DataKey::Client, &client);
         env.storage().instance().set(&DataKey::Freelancer, &freelancer);
@@ -469,6 +515,7 @@ impl EscrowContract {
     }
 
     pub fn fund(env: Env) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
         client.require_auth();
 
@@ -520,6 +567,7 @@ impl EscrowContract {
     }
 
     pub fn start_milestone(env: Env, milestone_id: u32) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
         freelancer.require_auth();
 
@@ -548,6 +596,7 @@ impl EscrowContract {
     }
 
     pub fn submit_milestone(env: Env, milestone_id: u32) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
         freelancer.require_auth();
 
@@ -576,6 +625,7 @@ impl EscrowContract {
     }
 
     pub fn approve(env: Env, milestone_id: u32) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
         client.require_auth();
 
@@ -606,6 +656,7 @@ impl EscrowContract {
     }
 
     pub fn freelancer_confirm(env: Env, milestone_id: u32) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
         freelancer.require_auth();
 
@@ -635,6 +686,7 @@ impl EscrowContract {
     }
 
     pub fn release(env: Env, milestone_id: u32, caller: Address) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         caller.require_auth();
 
         let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
@@ -693,6 +745,7 @@ impl EscrowContract {
     }
 
     pub fn refund(env: Env, milestone_id: u32, caller: Address) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         caller.require_auth();
 
         let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
@@ -752,6 +805,7 @@ impl EscrowContract {
     }
 
     pub fn dispute(env: Env, milestone_id: u32, caller: Address) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         caller.require_auth();
 
         let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
@@ -817,6 +871,7 @@ impl EscrowContract {
     }
 
     pub fn resolve_dispute(env: Env, milestone_id: u32, release_to_freelancer: bool) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
         arbiter.require_auth();
 
@@ -866,6 +921,7 @@ impl EscrowContract {
     }
 
     pub fn auto_expire(env: Env, caller: Address, milestone_id: u32) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         caller.require_auth();
         let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
 
@@ -883,6 +939,7 @@ impl EscrowContract {
         new_deadline: u64,
         caller: Address,
     ) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         caller.require_auth();
         let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
         let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
@@ -935,6 +992,7 @@ impl EscrowContract {
     }
 
     pub fn approve_deadline_extension(env: Env, milestone_id: u32) -> Result<(), Error> {
+        ensure_not_paused(&env)?;
         let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
         arbiter.require_auth();
 
@@ -1129,6 +1187,93 @@ impl EscrowContract {
 
     pub fn is_funded(env: Env) -> bool {
         env.storage().instance().get(&DataKey::IsFunded).unwrap_or(false)
+    }
+
+    pub fn pause(env: Env, actor: Address) -> Result<(), Error> {
+        actor.require_auth();
+        let pause_authority: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PauseAuthority)
+            .ok_or(Error::NotInitialized)?;
+        if actor != pause_authority {
+            return Err(Error::Unauthorized);
+        }
+        if env.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+            return Ok(());
+        }
+
+        env.storage().instance().set(&DataKey::Paused, &true);
+        ContractPaused {
+            contract_id: env.current_contract_address(),
+            actor,
+            ledger: env.ledger().sequence(),
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn unpause(env: Env, actor: Address) -> Result<(), Error> {
+        actor.require_auth();
+        let pause_authority: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PauseAuthority)
+            .ok_or(Error::NotInitialized)?;
+        if actor != pause_authority {
+            return Err(Error::Unauthorized);
+        }
+        if !env.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+            return Ok(());
+        }
+
+        env.storage().instance().set(&DataKey::Paused, &false);
+        ContractUnpaused {
+            contract_id: env.current_contract_address(),
+            actor,
+            ledger: env.ledger().sequence(),
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn is_paused(env: Env) -> bool {
+        env.storage().instance().get(&DataKey::Paused).unwrap_or(false)
+    }
+
+    pub fn get_pause_authority(env: Env) -> Result<Address, Error> {
+        env.storage()
+            .instance()
+            .get(&DataKey::PauseAuthority)
+            .ok_or(Error::NotInitialized)
+    }
+
+    pub fn set_pause_authority(env: Env, authority: Address) -> Result<(), Error> {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+
+        if env
+            .storage()
+            .instance()
+            .get::<DataKey, Address>(&DataKey::PauseAuthority)
+            .as_ref()
+            == Some(&authority)
+        {
+            return Ok(());
+        }
+
+        env.storage().instance().set(&DataKey::PauseAuthority, &authority);
+        PauseAuthorityChanged {
+            contract_id: env.current_contract_address(),
+            actor: admin,
+            authority,
+            ledger: env.ledger().sequence(),
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
     }
 
     pub fn upgrade(env: Env, new_wasm_hash: soroban_sdk::BytesN<32>) -> Result<(), Error> {
