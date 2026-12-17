@@ -32,6 +32,9 @@ soroban contract deploy --wasm contracts/contracts/escrow/target/wasm32-unknown-
 # example: call `fund` as the client (requires the client key available to soroban CLI)
 soroban contract invoke --id <CONTRACT_ID> --fn fund --source <CLIENT_SECRET>
 
+# emergency pause (requires the configured pause authority)
+soroban contract invoke --id <CONTRACT_ID> --fn pause --args <PAUSE_AUTHORITY_ADDRESS> --source <PAUSE_AUTHORITY_SECRET>
+
 # example: release payment (either client or freelancer can call; pass the caller address as an argument if required)
 soroban contract invoke --id <CONTRACT_ID> --fn release --args <MILESTONE_ID> <CALLER_ADDRESS> --source <CALLER_SECRET>
 
@@ -40,8 +43,11 @@ soroban contract invoke --id <CONTRACT_ID> --fn refund --args <MILESTONE_ID> <CA
 ```
 
 Notes on contract functions and mapping
-- `initialize(...)` — creates an escrow (maps to requested `create_escrow`).
+- `initialize(admin, pause_authority, ...)` — creates an escrow and stores the separate emergency pause authority (maps to requested `create_escrow`).
 - `fund()` — lock funds into the contract (maps to `fund_escrow`).
+- `pause(actor)` / `unpause(actor)` — pause or resume lifecycle mutations; the configured authority must authenticate.
+- `set_pause_authority(authority)` — admin-authorized rotation, also used to initialize pause control after upgrading a pre-pause deployment.
+- `is_paused()` / `get_pause_authority()` — read the current emergency-control configuration.
 - `submit_milestone(milestone_id)` — freelancer submits completed milestone.
 - `approve(milestone_id)` — client approves submitted milestone.
 - `freelancer_confirm(milestone_id)` — freelancer confirms approval.
@@ -51,6 +57,7 @@ Notes on contract functions and mapping
 
 Integration notes
 - The contract expects an SPL-like token address (`token`) passed at initialization. The contract uses the standard `token::Client` interface for transfers.
+- Select a dedicated pause authority at initialization. See [the emergency pause runbook](./soroban-emergency-pause.md) for role management, paused-operation behavior, and incident recovery.
 - Constructing the initialization `milestones` vector via CLI can be complex; for integration we recommend using the `@stellar/stellar-sdk` / Soroban client in an application script to upload WASM and call `initialize` with typed arguments.
 
 Replacing the JS stub
