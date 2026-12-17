@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { getFreelancerById } from '@/lib/freelancerDiscovery'
+import { getAvailability } from '@/lib/freelancerAvailability'
 import { getFreelancerReputation, userExists } from '@/lib/reputation'
 
 export const dynamic = 'force-dynamic'
@@ -51,8 +52,16 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       reputation = null
     }
 
+    let availability: unknown = null
+    try {
+      availability = await getAvailability(id)
+    } catch (error) {
+      console.error(`Failed to load availability for freelancer ${id}:`, error)
+      availability = null
+    }
+
     return NextResponse.json(
-      { freelancer, reputation },
+      { freelancer: { ...freelancer, availability }, reputation },
       {
         headers: {
           'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',

@@ -242,3 +242,83 @@ export type UpdateMilestoneInput = z.infer<typeof UpdateMilestoneSchema>
 export type CreateProjectInput = z.infer<typeof CreateProjectSchema>
 export type UserProfileInput = z.infer<typeof UserProfileSchema>
 export type WalletSignatureInput = z.infer<typeof WalletSignatureSchema>
+
+// ─── Freelancer Availability ────────────────────────────────────────────────
+
+const AVAILABILITY_STATUSES = ['available', 'busy', 'unavailable'] as const
+
+export const AVAILABILITY_STATUS_VALUES = AVAILABILITY_STATUSES
+
+export const AvailabilityStatusSchema = z.enum(AVAILABILITY_STATUSES)
+
+export const MIN_WEEKLY_WORKING_HOURS = 0
+export const MAX_WEEKLY_WORKING_HOURS = 168
+export const MIN_MAX_CONCURRENT_PROJECTS = 1
+export const MAX_MAX_CONCURRENT_PROJECTS = 20
+
+export const WeeklyWorkingHoursSchema = z
+  .number()
+  .int('weeklyWorkingHours must be an integer')
+  .min(MIN_WEEKLY_WORKING_HOURS, `weeklyWorkingHours cannot be less than ${MIN_WEEKLY_WORKING_HOURS}`)
+  .max(MAX_WEEKLY_WORKING_HOURS, `weeklyWorkingHours cannot exceed ${MAX_WEEKLY_WORKING_HOURS}`)
+
+export const MaxConcurrentProjectsSchema = z
+  .number()
+  .int('maxConcurrentProjects must be an integer')
+  .min(MIN_MAX_CONCURRENT_PROJECTS, `maxConcurrentProjects cannot be less than ${MIN_MAX_CONCURRENT_PROJECTS}`)
+  .max(MAX_MAX_CONCURRENT_PROJECTS, `maxConcurrentProjects cannot exceed ${MAX_MAX_CONCURRENT_PROJECTS}`)
+
+const isValidIanaTimezone = (value: string): boolean => {
+  if (!value || value.trim() !== value) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const TimezoneSchema = z
+  .string()
+  .trim()
+  .min(1, 'timezone is required')
+  .max(64, 'timezone must be 64 characters or fewer')
+  .refine(isValidIanaTimezone, 'timezone must be a valid IANA timezone identifier')
+
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/
+
+const startOfTodayUtc = (): Date => {
+  const now = new Date()
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+}
+
+export const NextAvailableDateSchema = z
+  .string()
+  .trim()
+  .regex(ISO_DATE_REGEX, 'nextAvailableDate must be an ISO date (YYYY-MM-DD)')
+  .refine((value) => {
+    const parsed = new Date(`${value}T00:00:00.000Z`)
+    if (Number.isNaN(parsed.getTime())) return false
+    // Reject dates that roll over (e.g. 2024-02-31)
+    return parsed.toISOString().slice(0, 10) === value
+  }, 'nextAvailableDate must be a valid calendar date')
+  .refine(
+    (value) => new Date(`${value}T00:00:00.000Z`).getTime() >= startOfTodayUtc().getTime(),
+    'nextAvailableDate must not be in the past'
+  )
+
+export const UpdateAvailabilitySchema = z.object({
+  status: AvailabilityStatusSchema.optional(),
+  weeklyWorkingHours: WeeklyWorkingHoursSchema.optional(),
+  nextAvailableDate: NextAvailableDateSchema.nullable().optional(),
+  timezone: TimezoneSchema.optional(),
+  maxConcurrentProjects: MaxConcurrentProjectsSchema.optional(),
+})
+
+export const AvailabilityFilterSchema = z.object({
+  status: AvailabilityStatusSchema.optional(),
+})
+
+export type AvailabilityStatus = z.infer<typeof AvailabilityStatusSchema>
+export type UpdateAvailabilityInput = z.infer<typeof UpdateAvailabilitySchema>
+export type AvailabilityFilterInput = z.infer<typeof AvailabilityFilterSchema>
