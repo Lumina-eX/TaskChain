@@ -69,7 +69,7 @@ export const COMPLETED_CONTRACT_STATUS = 'completed'
 
 // ---------- Public response types ------------------------------------------
 
-export type AvailabilityStatus = 'available' | 'busy'
+export type AvailabilityStatus = 'available' | 'busy' | 'unavailable'
 
 export interface PublicFreelancerProfile {
   id: number
@@ -84,9 +84,18 @@ export interface PublicFreelancerProfile {
    */
   walletAddress: string
   availability: {
+    /** Stored availability status; defaults to `'available'` for legacy accounts. */
     status: AvailabilityStatus
     /** Jobs currently assigned / in progress / in review. */
     activeEngagements: number
+    /** Declared weekly working hours, `null` when not set. */
+    weeklyWorkingHours: number | null
+    /** ISO-8601 UTC timestamp of the next available date, `null` when not set. */
+    nextAvailableDate: string | null
+    /** IANA timezone identifier, `null` when not set. */
+    timezone: string | null
+    /** Maximum concurrent projects the freelancer will take on, `null` when not set. */
+    maxConcurrentProjects: number | null
   }
   ratings: {
     /** Mean of every review's rating, 1–5, rounded to 2dp. `null` with no reviews. */
@@ -228,6 +237,11 @@ interface ProfileRow {
   average_rating: string | number | null
   active_engagements: number
   completed_contracts: number
+  availability_status: string | null
+  weekly_working_hours: number | string | null
+  next_available_date: Date | string | null
+  timezone: string | null
+  max_concurrent_projects: number | string | null
 }
 
 interface CompletedContractRow {
@@ -299,6 +313,18 @@ function toRating(value: string | number | null | undefined): number | null {
 
 // ---------- Row → response mapping -----------------------------------------
 
+const AVAILABILITY_STATUSES: readonly AvailabilityStatus[] = [
+  'available',
+  'busy',
+  'unavailable',
+]
+
+function toAvailabilityStatus(value: string | null | undefined): AvailabilityStatus {
+  return value !== null && value !== undefined && (AVAILABILITY_STATUSES as readonly string[]).includes(value)
+    ? (value as AvailabilityStatus)
+    : 'available'
+}
+
 export function mapProfileRow(row: ProfileRow): PublicFreelancerProfile {
   const activeEngagements = toCount(row.active_engagements)
 
@@ -310,8 +336,12 @@ export function mapProfileRow(row: ProfileRow): PublicFreelancerProfile {
     userType: row.user_type,
     walletAddress: row.wallet_address,
     availability: {
-      status: activeEngagements > 0 ? 'busy' : 'available',
+      status: toAvailabilityStatus(row.availability_status),
       activeEngagements,
+      weeklyWorkingHours: toNumber(row.weekly_working_hours),
+      nextAvailableDate: toIso(row.next_available_date ?? null),
+      timezone: row.timezone ?? null,
+      maxConcurrentProjects: toNumber(row.max_concurrent_projects),
     },
     ratings: {
       average: toRating(row.average_rating),
@@ -473,6 +503,11 @@ export async function getPublicProfile(
       u.rating,
       u.total_jobs_completed,
       u.created_at,
+      u.availability_status,
+      u.weekly_working_hours,
+      u.next_available_date,
+      u.timezone,
+      u.max_concurrent_projects,
       (
         SELECT COUNT(*)::int
         FROM reviews r

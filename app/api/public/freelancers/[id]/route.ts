@@ -18,9 +18,18 @@ type RouteContext = { params: Promise<{ id: string }> }
 /**
  * GET /api/public/freelancers/[id]
  *
- * Public, unauthenticated freelancer profile: identity, bio, skills, derived
+ * Public, unauthenticated freelancer profile: identity, bio, skills,
  * availability, rating summary and work-history counts. Sensitive columns are
  * never selected — see `SENSITIVE_FIELDS` in `lib/publicFreelancerProfile.ts`.
+ *
+ * Availability fields returned (public-safe subset only):
+ *   - availabilityStatus      'available' | 'busy' | 'unavailable'
+ *   - weeklyHours             number | null (0–168)
+ *   - nextAvailableDate       ISO date string (YYYY-MM-DD) | null
+ *   - timezone                IANA timezone identifier | null
+ *   - maxConcurrentProjects   number | null (1–10)
+ *
+ * Private schedule details are never exposed in this response.
  *
  * Responses:
  *   200 { data }
