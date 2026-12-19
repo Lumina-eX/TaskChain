@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import type { FreelancerReputationPayload } from '@/lib/reputation'
 import { WalletAddress } from '@/components/stellar'
+import { PortfolioManager } from '@/components/freelancer/portfolio-manager'
 
 const MOCK_SKILLS = [
   'Next.js',
@@ -315,6 +316,8 @@ export function FreelancerProfile() {
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Left column: Skills + Projects */}
         <div className="space-y-6 lg:col-span-2">
+          <PortfolioManager />
+
           {/* Skills */}
           <article className="rounded-2xl border border-border/70 bg-card/50 p-5 shadow-lg shadow-black/10 backdrop-blur">
             <h2 className="text-lg font-semibold text-foreground">Skills</h2>
