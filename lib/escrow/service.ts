@@ -44,6 +44,7 @@ import {
   EscrowFundingVerificationError,
   EscrowBlockchainError,
 } from './errors'
+import { validateEscrowAsset } from './assets'
 
 import { sorobanEscrowAdapter } from './blockchain'
 import { escrowRepository } from './repository'
@@ -96,6 +97,11 @@ export class EscrowService {
     if (!input.freelancerId) throw new EscrowValidationError('freelancerId is required')
     if (!input.clientWalletAddress) throw new EscrowValidationError('clientWalletAddress is required')
     if (!input.freelancerWalletAddress) throw new EscrowValidationError('freelancerWalletAddress is required')
+    try {
+      validateEscrowAsset(input.currency ?? 'USDC', input.assetContractAddress)
+    } catch (err) {
+      throw new EscrowValidationError(err instanceof Error ? err.message : 'Invalid escrow asset')
+    }
 
     if (input.milestones && input.milestones.length > 0) {
       this.assertMilestonesMatchTotal(input.milestones, input.totalAmount)
@@ -167,6 +173,11 @@ export class EscrowService {
     if (!input.fundingTxHash) throw new EscrowValidationError('fundingTxHash is required')
 
     const contract = await this.requireContract(input.contractId)
+    try {
+      validateEscrowAsset(contract.currency, input.assetContractAddress)
+    } catch (err) {
+      throw new EscrowValidationError(err instanceof Error ? err.message : 'Invalid escrow asset')
+    }
 
     // --- Authorisation: only the client can fund ---
     await this.assertIsClient(contract, input.callerWalletAddress)
@@ -695,9 +706,15 @@ export class EscrowService {
    * Validate that a string represents a positive finite number.
    */
   private assertValidAmount(value: string, field: string): void {
-    const n = Number(value)
-    if (!Number.isFinite(n) || n <= 0) {
-      throw new EscrowValidationError(`${field} must be a positive number string`)
+    const match = /^(\d+)(?:\.(\d{1,7}))?$/.exec(value.trim())
+    if (!match) {
+      throw new EscrowValidationError(`${field} must be a positive amount with at most 7 decimals`)
+    }
+    const whole = BigInt(match[1])
+    const fraction = (match[2] ?? '').padEnd(7, '0')
+    const stroops = whole * 10_000_000n + BigInt(fraction || '0')
+    if (stroops <= 0n || stroops > 170_141_183_460_469_231_731_687_303_715_884_105_727n) {
+      throw new EscrowValidationError(`${field} is outside the supported token amount range`)
     }
   }
 

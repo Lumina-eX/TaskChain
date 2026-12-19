@@ -94,6 +94,7 @@ pub enum DataKey {
     PendingDeadline(u32),
     ExpiredFrom(u32),
     ResolvedToFreelancer(u32),
+    AllowedToken(Address),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,6 +133,8 @@ pub enum Error {
     DuplicateMilestoneId = 15,
     /// ERR_INSUFFICIENT_BALANCE
     InsufficientBalance = 16,
+    UnsupportedToken = 17,
+    InvalidTokenDecimals = 18,
 }
 
 /// Standardized event schemas. Topics are indexed by Soroban RPC consumers;
@@ -147,6 +150,18 @@ pub struct EscrowCreated {
     pub arbiter: Address,
     pub token: Address,
     pub milestone_count: u32,
+}
+
+#[contractevent]
+pub struct AllowlistUpdated {
+    #[topic]
+    pub contract_id: Address,
+    #[topic]
+    pub actor: Address,
+    #[topic]
+    pub token: Address,
+    pub allowed: bool,
+    pub timestamp: u64,
 }
 
 #[contractevent]
@@ -389,6 +404,36 @@ fn build_milestone_state(env: &Env, milestone: &Milestone) -> MilestoneState {
 
 #[contractimpl]
 impl EscrowContract {
+    pub fn set_allowed_token(env: Env, token: Address) -> Result<(), Error> {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+        env.storage().instance().set(&DataKey::AllowedToken(token.clone()), &true);
+        AllowlistUpdated {
+            contract_id: env.current_contract_address(),
+            actor: admin,
+            token,
+            allowed: true,
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn remove_allowed_token(env: Env, token: Address) -> Result<(), Error> {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+        env.storage().instance().remove(&DataKey::AllowedToken(token.clone()));
+        AllowlistUpdated {
+            contract_id: env.current_contract_address(),
+            actor: admin,
+            token,
+            allowed: false,
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     pub fn initialize(
         env: Env,
         admin: Address,
@@ -435,6 +480,7 @@ impl EscrowContract {
         env.storage().instance().set(&DataKey::Freelancer, &freelancer);
         env.storage().instance().set(&DataKey::Arbiter, &arbiter);
         env.storage().instance().set(&DataKey::Token, &token);
+        env.storage().instance().set(&DataKey::AllowedToken(token.clone()), &true);
         env.storage().instance().set(&DataKey::MilestoneIds, &ids);
         env.storage().instance().set(&DataKey::IsFunded, &false);
 
@@ -494,7 +540,13 @@ impl EscrowContract {
         }
 
         let token_address: Address = env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)?;
+        if !env.storage().instance().has(&DataKey::AllowedToken(token_address.clone())) {
+            return Err(Error::UnsupportedToken);
+        }
         let token_client = token::Client::new(&env, &token_address);
+        if token_client.decimals() != 7 {
+            return Err(Error::InvalidTokenDecimals);
+        }
         token_client.transfer(&client, &env.current_contract_address(), &total_amount);
 
         for i in 0..ids.len() {

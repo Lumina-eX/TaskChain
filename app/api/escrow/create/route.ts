@@ -57,6 +57,7 @@ export const POST = withAuth(withIdempotency('escrow_create', async (
       freelancerWalletAddress: body.freelancerWalletAddress as string,
       totalAmount: body.totalAmount as string,
       currency: (body.currency as string) ?? 'USDC',
+      assetContractAddress: body.assetContractAddress as string | undefined,
       terms: body.terms as string | undefined,
       milestones: body.milestones as Array<{
         title: string

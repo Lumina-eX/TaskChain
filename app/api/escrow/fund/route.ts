@@ -30,6 +30,7 @@ export const POST = withRbac('escrow:fund', withIdempotency('escrow_fund', async
       callerWalletAddress: auth.walletAddress,
       fundingTxHash: body.fundingTxHash as string,
       amount: body.amount as string,
+      assetContractAddress: body.assetContractAddress as string | undefined,
     })
 
     const amount = `${body.amount} ${result.contract.currency}`

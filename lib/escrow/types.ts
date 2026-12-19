@@ -150,6 +150,7 @@ export interface CreateEscrowInput {
   freelancerWalletAddress: string
   totalAmount: string
   currency: string
+  assetContractAddress?: string
   terms?: string
   milestones?: MilestoneInput[]
 }
@@ -171,6 +172,7 @@ export interface FundEscrowInput {
   fundingTxHash: string
   /** Amount funded — validated against contract total */
   amount: string
+  assetContractAddress?: string
 }
 
 /** Result returned from fundEscrow */
