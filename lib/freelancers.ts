@@ -1,3 +1,5 @@
+import type { AvailabilityStatus } from '@/lib/freelancerAvailability'
+
 export interface FreelancerListing {
   id: number
   name: string
@@ -9,6 +11,7 @@ export interface FreelancerListing {
   completedProjects: number
   hourlyRate: number
   location: string
+  availability: AvailabilityStatus
 }
 
 export const FREELANCER_SKILLS = [
@@ -36,6 +39,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 48,
     hourlyRate: 95,
     location: 'San Francisco, CA',
+    availability: 'available',
   },
   {
     id: 2,
@@ -48,6 +52,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 36,
     hourlyRate: 110,
     location: 'Austin, TX',
+    availability: 'busy',
   },
   {
     id: 3,
@@ -60,6 +65,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 62,
     hourlyRate: 88,
     location: 'New York, NY',
+    availability: 'available',
   },
   {
     id: 4,
@@ -72,6 +78,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 41,
     hourlyRate: 76,
     location: 'Denver, CO',
+    availability: 'busy',
   },
   {
     id: 5,
@@ -84,6 +91,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 27,
     hourlyRate: 70,
     location: 'Seattle, WA',
+    availability: 'unavailable',
   },
   {
     id: 6,
@@ -96,6 +104,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 53,
     hourlyRate: 125,
     location: 'Chicago, IL',
+    availability: 'available',
   },
   {
     id: 7,
@@ -108,6 +117,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 34,
     hourlyRate: 82,
     location: 'Boston, MA',
+    availability: 'available',
   },
   {
     id: 8,
@@ -120,6 +130,7 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 19,
     hourlyRate: 64,
     location: 'Atlanta, GA',
+    availability: 'unavailable',
   },
   {
     id: 9,
@@ -132,5 +143,6 @@ export const FREELANCERS: FreelancerListing[] = [
     completedProjects: 57,
     hourlyRate: 102,
     location: 'Miami, FL',
+    availability: 'available',
   },
 ]

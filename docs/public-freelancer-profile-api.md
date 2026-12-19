@@ -95,8 +95,10 @@ GET /api/public/freelancers/{id}
 | `skills` | string[] | Empty array when unset. |
 | `userType` | string | `freelancer` or `both`. |
 | `walletAddress` | string | Stellar address. |
-| `availability.status` | `available` \| `busy` | **Derived** — see below. |
-| `availability.activeEngagements` | number | Jobs in `assigned`, `in_progress`, or `in_review`. |
+| `availability.status` | `available` \| `busy` \| `unavailable` | Freelancer-selected status. |
+| `availability.weeklyHours` | number | Preferred weekly working capacity (1–168). |
+| `availability.nextAvailableDate` | string \| null | ISO `YYYY-MM-DD` date, or `null`. |
+| `availability.maxConcurrentProjects` | number | Preferred concurrent-project limit (1–20). |
 | `ratings.average` | number \| null | Mean of all reviews, 1–5. `null` with no reviews. |
 | `ratings.reviewCount` | number | Total reviews received. |
 | `ratings.storedRating` | number \| null | Denormalised `users.rating`, kept for parity with `GET /api/freelancers`. May lag `ratings.average`; prefer `average`. |
@@ -104,7 +106,7 @@ GET /api/public/freelancers/{id}
 | `stats.completedJobs` | number | Denormalised `users.total_jobs_completed`. |
 | `memberSince` | string | Account creation timestamp. |
 
-> **On `availability`**: the schema has no availability column, so it is derived from in-flight work rather than self-reported — `busy` when the freelancer has at least one active job, otherwise `available`. If explicit, freelancer-set availability is added later, this field can keep its shape and change its source.
+> **On `availability`**: values are freelancer-selected and stored in `freelancer_availability`. The public response intentionally exposes only status, weekly capacity, next-available date, and concurrent-project preference. It does not expose private account fields or active engagement details.
 
 **Example**
 
@@ -121,7 +123,12 @@ curl https://taskchain.example/api/public/freelancers/7
     "skills": ["rust", "soroban"],
     "userType": "freelancer",
     "walletAddress": "GABC...123",
-    "availability": { "status": "available", "activeEngagements": 0 },
+    "availability": {
+      "status": "available",
+      "weeklyHours": 40,
+      "nextAvailableDate": "2026-12-31",
+      "maxConcurrentProjects": 3
+    },
     "ratings": { "average": 4.25, "reviewCount": 4, "storedRating": 4.5 },
     "stats": { "completedContracts": 9, "completedJobs": 12 },
     "memberSince": "2026-01-05T10:00:00.000Z"

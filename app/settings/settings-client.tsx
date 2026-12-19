@@ -26,6 +26,8 @@ import {
   Smartphone,
   MonitorSmartphone,
   Clock,
+  CalendarDays,
+  Gauge,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
@@ -40,6 +42,14 @@ import { ThemeToggle } from '@/components/ui/ThemeToggle'
 import { useStellarWallet, truncateStellarAddress, networkLabel, REQUIRED_NETWORK } from '@/components/wallet-provider'
 import { cn } from '@/lib/utils'
 import type { NotificationPreferences } from '@/lib/notification-preferences'
+import {
+  MAX_CONCURRENT_PROJECTS,
+  MAX_WEEKLY_HOURS,
+  MIN_CONCURRENT_PROJECTS,
+  MIN_WEEKLY_HOURS,
+  type AvailabilityStatus,
+  type FreelancerAvailability,
+} from '@/lib/freelancerAvailability'
 
 // ─── Local types ─────────────────────────────────────────────────────────────
 
@@ -52,6 +62,7 @@ type ProfileDraft = {
 }
 
 type NotifSaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+type AvailabilitySaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -78,6 +89,13 @@ const defaultProfile: ProfileDraft = {
   phone: '',
   avatarUrl: '',
   bio: '',
+}
+
+const DEFAULT_AVAILABILITY: FreelancerAvailability = {
+  status: 'available',
+  weeklyHours: 40,
+  nextAvailableDate: null,
+  maxConcurrentProjects: 3,
 }
 
 function readStoredJSON<T>(key: string, fallback: T): T {
@@ -123,6 +141,12 @@ export function SettingsClient() {
     readStoredJSON(PROFILE_STORAGE_KEY, defaultProfile),
   )
   const [profileSaved, setProfileSaved] = useState(false)
+  const [availability, setAvailability] = useState<FreelancerAvailability>(DEFAULT_AVAILABILITY)
+  const [availabilityLoading, setAvailabilityLoading] = useState(true)
+  const [availabilityLoadError, setAvailabilityLoadError] = useState<string | null>(null)
+  const [availabilitySaveStatus, setAvailabilitySaveStatus] =
+    useState<AvailabilitySaveStatus>('idle')
+  const [availabilitySaveError, setAvailabilitySaveError] = useState<string | null>(null)
 
   // ── Notification preferences state ────────────────────────────────────────
   const [preferences, setPreferences] = useState<NotificationPreferences>(DEFAULT_PREFERENCES)
@@ -177,12 +201,102 @@ export function SettingsClient() {
     return () => { cancelled = true }
   }, [])
 
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/freelancer/availability', {
+      credentials: 'include',
+      cache: 'no-store',
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          throw new Error(
+            (data as { error?: string }).error ?? `HTTP ${response.status}`,
+          )
+        }
+        return data as { availability: FreelancerAvailability }
+      })
+      .then((data) => {
+        if (!cancelled) setAvailability(data.availability)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setAvailabilityLoadError(
+            error instanceof Error ? error.message : 'Unable to load availability',
+          )
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAvailabilityLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // ── Handlers ───────────────────────────────────────────────────────────────
 
   const handleProfileSave = () => {
     localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile))
     setProfileSaved(true)
     window.setTimeout(() => setProfileSaved(false), 1800)
+  }
+
+  function updateAvailability(patch: Partial<FreelancerAvailability>) {
+    setAvailability((current) => ({ ...current, ...patch }))
+    setAvailabilitySaveStatus('idle')
+    setAvailabilitySaveError(null)
+  }
+
+  async function handleAvailabilitySave() {
+    setAvailabilitySaveStatus('saving')
+    setAvailabilitySaveError(null)
+
+    if (
+      !Number.isInteger(availability.weeklyHours) ||
+      availability.weeklyHours < MIN_WEEKLY_HOURS ||
+      availability.weeklyHours > MAX_WEEKLY_HOURS
+    ) {
+      setAvailabilitySaveStatus('error')
+      setAvailabilitySaveError(
+        `Weekly hours must be between ${MIN_WEEKLY_HOURS} and ${MAX_WEEKLY_HOURS}.`,
+      )
+      return
+    }
+    if (
+      !Number.isInteger(availability.maxConcurrentProjects) ||
+      availability.maxConcurrentProjects < MIN_CONCURRENT_PROJECTS ||
+      availability.maxConcurrentProjects > MAX_CONCURRENT_PROJECTS
+    ) {
+      setAvailabilitySaveStatus('error')
+      setAvailabilitySaveError(
+        `Concurrent projects must be between ${MIN_CONCURRENT_PROJECTS} and ${MAX_CONCURRENT_PROJECTS}.`,
+      )
+      return
+    }
+
+    try {
+      const response = await fetch('/api/freelancer/availability', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(availability),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(
+          (data as { error?: string }).error ?? `HTTP ${response.status}`,
+        )
+      }
+      setAvailability((data as { availability: FreelancerAvailability }).availability)
+      setAvailabilitySaveStatus('saved')
+    } catch (error) {
+      setAvailabilitySaveStatus('error')
+      setAvailabilitySaveError(
+        error instanceof Error ? error.message : 'Unable to save availability',
+      )
+    }
   }
 
   const handlePrefsChange = useCallback(
@@ -360,6 +474,138 @@ export function SettingsClient() {
                   <Button onClick={handleProfileSave}>
                     {profileSaved ? <Check className="mr-2 h-4 w-4" /> : null}
                     {profileSaved ? 'Saved' : 'Save profile'}
+                  </Button>
+                </CardFooter>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <SectionHeading
+                    icon={Clock}
+                    title="Availability & workload"
+                    description="Tell clients when you can start and how much work you can take on."
+                  />
+                </CardHeader>
+                <CardContent className="space-y-5">
+                  {availabilityLoading ? (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+                      <Loader2 className="size-4 animate-spin" />
+                      Loading availability…
+                    </div>
+                  ) : (
+                    <>
+                      {availabilityLoadError && (
+                        <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+                          {availabilityLoadError}
+                        </div>
+                      )}
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div className="space-y-2">
+                          <Label htmlFor="availability-status">Current status</Label>
+                          <Select
+                            value={availability.status}
+                            onValueChange={(status) =>
+                              updateAvailability({ status: status as AvailabilityStatus })
+                            }
+                          >
+                            <SelectTrigger id="availability-status" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="available">Available</SelectItem>
+                              <SelectItem value="busy">Busy</SelectItem>
+                              <SelectItem value="unavailable">Unavailable</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="weekly-hours">Weekly working hours</Label>
+                          <div className="relative">
+                            <Clock className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                              id="weekly-hours"
+                              type="number"
+                              min={MIN_WEEKLY_HOURS}
+                              max={MAX_WEEKLY_HOURS}
+                              value={availability.weeklyHours}
+                              onChange={(event) =>
+                                updateAvailability({ weeklyHours: Number(event.target.value) })
+                              }
+                              className="pl-9"
+                              aria-describedby="weekly-hours-help"
+                            />
+                          </div>
+                          <p id="weekly-hours-help" className="text-xs text-muted-foreground">
+                            {MIN_WEEKLY_HOURS}–{MAX_WEEKLY_HOURS} hours per week.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div className="space-y-2">
+                          <Label htmlFor="next-available-date">Next available / project start</Label>
+                          <div className="relative">
+                            <CalendarDays className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                              id="next-available-date"
+                              type="date"
+                              value={availability.nextAvailableDate ?? ''}
+                              onChange={(event) =>
+                                updateAvailability({
+                                  nextAvailableDate: event.target.value || null,
+                                })
+                              }
+                              className="pl-9"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="max-concurrent-projects">Maximum concurrent projects</Label>
+                          <div className="relative">
+                            <Gauge className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                              id="max-concurrent-projects"
+                              type="number"
+                              min={MIN_CONCURRENT_PROJECTS}
+                              max={MAX_CONCURRENT_PROJECTS}
+                              value={availability.maxConcurrentProjects}
+                              onChange={(event) =>
+                                updateAvailability({
+                                  maxConcurrentProjects: Number(event.target.value),
+                                })
+                              }
+                              className="pl-9"
+                              aria-describedby="concurrent-projects-help"
+                            />
+                          </div>
+                          <p id="concurrent-projects-help" className="text-xs text-muted-foreground">
+                            {MIN_CONCURRENT_PROJECTS}–{MAX_CONCURRENT_PROJECTS} projects.
+                          </p>
+                        </div>
+                      </div>
+
+                      {availabilitySaveStatus === 'error' && availabilitySaveError && (
+                        <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+                          {availabilitySaveError}
+                        </div>
+                      )}
+                      {availabilitySaveStatus === 'saved' && (
+                        <p role="status" className="text-sm text-emerald-600">
+                          Availability saved.
+                        </p>
+                      )}
+                    </>
+                  )}
+                </CardContent>
+                <CardFooter className="justify-end border-t px-6 pt-6">
+                  <Button
+                    onClick={handleAvailabilitySave}
+                    disabled={availabilityLoading || availabilitySaveStatus === 'saving'}
+                  >
+                    {availabilitySaveStatus === 'saving' && (
+                      <Loader2 className="mr-2 size-4 animate-spin" />
+                    )}
+                    {availabilitySaveStatus === 'saved' ? 'Saved' : 'Save availability'}
                   </Button>
                 </CardFooter>
               </Card>

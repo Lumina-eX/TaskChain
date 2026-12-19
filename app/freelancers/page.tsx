@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import type { FreelancerListing } from '@/lib/freelancers'
+import type { AvailabilityStatus } from '@/lib/freelancerAvailability'
 
 interface FreelancerResponse {
   freelancers: FreelancerListing[]
@@ -74,6 +75,7 @@ export default function FreelancersPage() {
   const [search, setSearch] = useState('')
   const [selectedSkills, setSelectedSkills] = useState<string[]>([])
   const [minimumRating, setMinimumRating] = useState(0)
+  const [availability, setAvailability] = useState<AvailabilityStatus | ''>('')
   const [page, setPage] = useState(1)
   const [data, setData] = useState<FreelancerResponse>(DEFAULT_RESPONSE)
   const [loading, setLoading] = useState(true)
@@ -84,9 +86,10 @@ export default function FreelancersPage() {
     if (search.trim()) params.set('q', search.trim())
     selectedSkills.forEach((skill) => params.append('skills', skill))
     if (minimumRating > 0) params.set('rating', String(minimumRating))
+    if (availability) params.set('availability', availability)
     params.set('page', String(page))
     return params.toString()
-  }, [minimumRating, page, search, selectedSkills])
+  }, [availability, minimumRating, page, search, selectedSkills])
 
   const loadFreelancers = useCallback(async () => {
     setLoading(true)
@@ -123,10 +126,15 @@ export default function FreelancersPage() {
     setSearch('')
     setSelectedSkills([])
     setMinimumRating(0)
+    setAvailability('')
     setPage(1)
   }
 
-  const hasActiveFilters = search.trim() || selectedSkills.length > 0 || minimumRating > 0
+  const hasActiveFilters =
+    search.trim() ||
+    selectedSkills.length > 0 ||
+    minimumRating > 0 ||
+    availability !== ''
 
   return (
     <main className="min-h-screen bg-background">
@@ -207,6 +215,26 @@ export default function FreelancersPage() {
                 </Button>
               ))}
             </div>
+
+            <div className="mt-6 space-y-3">
+              <label htmlFor="availability-filter" className="text-sm font-medium text-foreground">
+                Availability
+              </label>
+              <select
+                id="availability-filter"
+                value={availability}
+                onChange={(event) => {
+                  setAvailability(event.target.value as AvailabilityStatus | '')
+                  setPage(1)
+                }}
+                className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                <option value="">Any status</option>
+                <option value="available">Available</option>
+                <option value="busy">Busy</option>
+                <option value="unavailable">Unavailable</option>
+              </select>
+            </div>
           </div>
         </aside>
 
@@ -249,6 +277,17 @@ export default function FreelancersPage() {
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <RatingStars rating={freelancer.rating} />
+                    <Badge
+                      variant="outline"
+                      aria-label={`Availability: ${freelancer.availability}`}
+                      className="rounded-full"
+                    >
+                      {freelancer.availability === 'available'
+                        ? 'Available'
+                        : freelancer.availability === 'busy'
+                          ? 'Busy'
+                          : 'Unavailable'}
+                    </Badge>
                     <p className="line-clamp-3 text-sm text-muted-foreground">{freelancer.bio}</p>
                     <div className="flex flex-wrap gap-2">
                       {freelancer.skills.map((skill) => (
@@ -265,7 +304,9 @@ export default function FreelancersPage() {
                         <p className="font-semibold text-foreground">${freelancer.hourlyRate}/hr</p>
                       </div>
                     </div>
-                    <Button className="w-full" variant="outline">View details</Button>
+                    <Button asChild className="w-full" variant="outline">
+                      <a href={`/freelancers/${freelancer.id}`}>View details</a>
+                    </Button>
                   </CardContent>
                 </Card>
               ))}
