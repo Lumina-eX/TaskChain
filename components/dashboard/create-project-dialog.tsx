@@ -1,13 +1,16 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import * as z from 'zod'
 import { format } from 'date-fns'
 import { toast } from 'sonner'
 import {
+  ArrowDown,
+  ArrowUp,
   Plus,
+  RotateCcw,
   Trash2,
   ChevronRight,
   ChevronLeft,
@@ -30,6 +33,7 @@ import {
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -50,6 +54,16 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { Calendar } from '@/components/ui/calendar'
+import { BudgetAllocationSummary } from '@/components/dashboard/budget-allocation-summary'
+import {
+  BUDGET_DECIMALS,
+  calculateBudgetAllocation,
+  formatAllocationPercent,
+  formatTokenAmount,
+  parseTokenAmount,
+  toDecimalString,
+  type BudgetAllocation,
+} from '@/lib/budget-allocation'
 
 // ─── Schemas ────────────────────────────────────────────────────────────────
 
@@ -63,10 +77,16 @@ const basicDetailsSchema = z.object({
   ),
 })
 
+// Amounts stay strings end to end so they are never rounded through a float.
+const tokenAmountSchema = z.string().superRefine((value, ctx) => {
+  const parsed = parseTokenAmount(value)
+  if (!parsed.ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error })
+})
+
 const milestoneItemSchema = z.object({
   title: z.string().min(2, 'Title must be at least 2 characters'),
   description: z.string().optional(),
-  amount: z.coerce.number().positive('Amount must be positive'),
+  amount: tokenAmountSchema,
   dueDate: z.date({ required_error: 'Due date is required' }).refine(
     (d) => d > new Date(),
     'Due date must be in the future'
@@ -80,6 +100,7 @@ const milestonesSchema = z.object({
 })
 
 const budgetSchema = z.object({
+  totalBudget: tokenAmountSchema,
   currency: z.string().min(1, 'Please select a currency'),
   terms: z.string().optional(),
 })
@@ -135,24 +156,26 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
       description: '',
       category: '',
       deadline: undefined,
-      milestones: [{ title: '', description: '', amount: 0, dueDate: undefined }],
+      milestones: [{ title: '', description: '', amount: '', dueDate: undefined }],
+      totalBudget: '',
       currency: 'USDC',
       terms: '',
     },
     mode: 'onTouched',
   })
 
-  const { fields, append, remove } = useFieldArray({
+  const { fields, append, remove, move } = useFieldArray({
     control: form.control,
     name: 'milestones',
   })
 
   const watchedMilestones = form.watch('milestones')
   const watchedCurrency = form.watch('currency')
-  const totalBudget = watchedMilestones.reduce(
-    (sum, m) => sum + (Number(m.amount) || 0),
-    0
-  )
+  const watchedTotalBudget = form.watch('totalBudget')
+  const allocation = calculateBudgetAllocation({
+    totalBudget: watchedTotalBudget,
+    milestones: watchedMilestones,
+  })
 
   // ── Step validation ──────────────────────────────────────────────────────
 
@@ -161,9 +184,7 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
       current === 1
         ? ['title', 'description', 'category', 'deadline']
         : current === 2
-        ? ['milestones']
-        : current === 3
-        ? ['currency']
+        ? ['totalBudget', 'currency', 'milestones']
         : []
 
     if (fieldsToValidate.length === 0) return true
@@ -172,7 +193,9 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
 
   const handleNext = async () => {
     const valid = await validateStep(step)
-    if (valid) {
+    // Field-level checks pass for an over-allocated budget, so gate on the
+    // allocation itself before leaving the milestones step.
+    if (valid && (step !== 2 || allocation.valid)) {
       setDeployError(null)
       setStep((s) => Math.min(s + 1, 4))
     }
@@ -196,6 +219,15 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
   }
 
   const onSubmit = async (values: FullFormValues) => {
+    const finalAllocation = calculateBudgetAllocation({
+      totalBudget: values.totalBudget,
+      milestones: values.milestones,
+    })
+    if (!finalAllocation.valid || finalAllocation.total === null) {
+      setDeployError(finalAllocation.errors[0] ?? 'The budget allocation is invalid.')
+      return
+    }
+
     setIsSubmitting(true)
     setDeployError(null)
 
@@ -205,15 +237,18 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
         description: values.description,
         category: values.category,
         deadline: values.deadline.toISOString(),
-        totalAmount: totalBudget.toFixed(2),
+        totalAmount: toDecimalString(finalAllocation.total),
         currency: values.currency,
         terms: values.terms || undefined,
-        milestones: values.milestones.map((m) => ({
-          title: m.title,
-          description: m.description || undefined,
-          amount: Number(m.amount).toFixed(2),
-          dueDate: m.dueDate.toISOString(),
-        })),
+        milestones: values.milestones.map((m, i) => {
+          const units = finalAllocation.milestones[i].units
+          return {
+            title: m.title,
+            description: m.description || undefined,
+            amount: units === null ? m.amount.trim() : toDecimalString(units),
+            dueDate: m.dueDate.toISOString(),
+          }
+        }),
       }
 
       // In dev, the mock login stores the access token in localStorage as a
@@ -285,20 +320,23 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
                   fields={fields}
                   append={append}
                   remove={remove}
+                  move={move}
+                  allocation={allocation}
+                  currency={watchedCurrency}
                 />
               )}
               {step === 3 && (
                 <StepBudget
                   form={form}
-                  totalBudget={totalBudget}
+                  allocation={allocation}
                   currency={watchedCurrency}
-                  milestoneCount={fields.length}
+                  milestoneTitles={watchedMilestones.map((m) => m.title)}
                 />
               )}
               {step === 4 && (
                 <StepConfirm
                   values={form.getValues()}
-                  totalBudget={totalBudget}
+                  allocation={allocation}
                   deployError={deployError}
                 />
               )}
@@ -327,7 +365,7 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
                     <ChevronRight className="h-4 w-4 ml-1" />
                   </Button>
                 ) : (
-                  <Button type="submit" disabled={isSubmitting}>
+                  <Button type="submit" disabled={isSubmitting || !allocation.valid}>
                     {isSubmitting ? (
                       <>
                         <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -515,17 +553,137 @@ function StepMilestones({
   fields,
   append,
   remove,
+  move,
+  allocation,
+  currency,
 }: {
   form: ReturnType<typeof useForm<FullFormValues>>
   fields: ReturnType<typeof useFieldArray<FullFormValues, 'milestones'>>['fields']
   append: ReturnType<typeof useFieldArray<FullFormValues, 'milestones'>>['append']
   remove: ReturnType<typeof useFieldArray<FullFormValues, 'milestones'>>['remove']
+  move: ReturnType<typeof useFieldArray<FullFormValues, 'milestones'>>['move']
+  allocation: BudgetAllocation
+  currency: string
 }) {
+  const [announcement, setAnnouncement] = useState('')
+
+  const shareOf = (index: number) => {
+    const bps = allocation.milestones[index]?.percentBps ?? null
+    return bps === null ? null : formatAllocationPercent(bps)
+  }
+
+  // Reordering re-inserts the moved row in the DOM, which can drop keyboard
+  // focus, so focus is put back on the same button in the row's new position.
+  const listRef = useRef<HTMLDivElement>(null)
+  const pendingFocus = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (pendingFocus.current === null) return
+    listRef.current
+      ?.querySelector<HTMLButtonElement>(`[data-move="${pendingFocus.current}"]`)
+      ?.focus()
+    pendingFocus.current = null
+  })
+
+  const moveMilestone = (from: number, to: number) => {
+    const title = form.getValues(`milestones.${from}.title`).trim()
+    move(from, to)
+    pendingFocus.current = `${to}-${to < from ? 'up' : 'down'}`
+    setAnnouncement(
+      `${title ? `"${title}"` : `Milestone ${from + 1}`} moved to position ${to + 1} of ${fields.length}.`
+    )
+  }
+
+  const resetAmounts = () => {
+    form.setValue('totalBudget', '')
+    fields.forEach((_, index) => form.setValue(`milestones.${index}.amount`, ''))
+    form.clearErrors([
+      'totalBudget',
+      ...fields.map((_, index) => `milestones.${index}.amount` as const),
+    ])
+    setAnnouncement('Total budget and milestone amounts cleared.')
+  }
+
+  // The move buttons use aria-disabled rather than disabled so keyboard focus
+  // stays on the button when its row reaches the first or last position.
   return (
-    <div className="space-y-4">
+    <div ref={listRef} className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        Break your project into milestones. Each milestone will be escrowed separately.
+        Set a total budget, then break your project into milestones. Each milestone will be
+        escrowed separately.
       </p>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <FormField
+          control={form.control}
+          name="totalBudget"
+          render={({ field, fieldState }) => (
+            <FormItem>
+              <FormLabel>Total Budget</FormLabel>
+              <FormControl>
+                <Input
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="1500"
+                  {...field}
+                  onChange={(event) => {
+                    field.onChange(event)
+                    if (fieldState.error) void form.trigger(field.name)
+                  }}
+                />
+              </FormControl>
+              <FormDescription className="text-xs">
+                Up to {BUDGET_DECIMALS} decimal places.
+              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+
+        <FormField
+          control={form.control}
+          name="currency"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>Currency</FormLabel>
+              <Select onValueChange={field.onChange} value={field.value}>
+                <FormControl>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select currency" />
+                  </SelectTrigger>
+                </FormControl>
+                <SelectContent>
+                  {CURRENCIES.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-foreground">Milestones</h3>
+        <Button type="button" variant="ghost" size="sm" onClick={resetAmounts}>
+          <RotateCcw className="h-4 w-4 mr-2" />
+          Reset amounts
+        </Button>
+      </div>
+
+      <p className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </p>
+
+      {fields.length === 0 && (
+        <p className="rounded-lg border border-dashed border-border/50 p-4 text-center text-sm text-muted-foreground">
+          No milestones yet. Add a milestone to start allocating your budget.
+        </p>
+      )}
 
       {fields.map((field, index) => (
         <div
@@ -536,7 +694,31 @@ function StepMilestones({
             <span className="text-sm font-semibold text-foreground">
               Milestone {index + 1}
             </span>
-            {fields.length > 1 && (
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 aria-disabled:opacity-50"
+                onClick={() => index > 0 && moveMilestone(index, index - 1)}
+                aria-disabled={index === 0}
+                data-move={`${index}-up`}
+                aria-label={`Move milestone ${index + 1} up`}
+              >
+                <ArrowUp className="h-4 w-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 aria-disabled:opacity-50"
+                onClick={() => index < fields.length - 1 && moveMilestone(index, index + 1)}
+                aria-disabled={index === fields.length - 1}
+                data-move={`${index}-down`}
+                aria-label={`Move milestone ${index + 1} down`}
+              >
+                <ArrowDown className="h-4 w-4" />
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -547,7 +729,7 @@ function StepMilestones({
               >
                 <Trash2 className="h-4 w-4" />
               </Button>
-            )}
+            </div>
           </div>
 
           <FormField
@@ -582,17 +764,27 @@ function StepMilestones({
             <FormField
               control={form.control}
               name={`milestones.${index}.amount`}
-              render={({ field }) => (
+              render={({ field, fieldState }) => (
                 <FormItem>
                   <FormLabel className="text-xs">Amount</FormLabel>
                   <FormControl>
                     <Input
-                      type="number"
-                      min="1"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       placeholder="500"
                       {...field}
+                      onChange={(event) => {
+                        field.onChange(event)
+                        if (fieldState.error) void form.trigger(field.name)
+                      }}
                     />
                   </FormControl>
+                  {shareOf(index) && (
+                    <FormDescription className="text-xs">
+                      {shareOf(index)} of total budget
+                    </FormDescription>
+                  )}
                   <FormMessage />
                 </FormItem>
               )}
@@ -649,12 +841,14 @@ function StepMilestones({
         variant="outline"
         className="w-full"
         onClick={() =>
-          append({ title: '', description: '', amount: 0, dueDate: undefined as unknown as Date })
+          append({ title: '', description: '', amount: '', dueDate: undefined as unknown as Date })
         }
       >
         <Plus className="h-4 w-4 mr-2" />
         Add Milestone
       </Button>
+
+      <BudgetAllocationSummary allocation={allocation} currency={currency} />
     </div>
   )
 }
@@ -663,50 +857,35 @@ function StepMilestones({
 
 function StepBudget({
   form,
-  totalBudget,
+  allocation,
   currency,
-  milestoneCount,
+  milestoneTitles,
 }: {
   form: ReturnType<typeof useForm<FullFormValues>>
-  totalBudget: number
+  allocation: BudgetAllocation
   currency: string
-  milestoneCount: number
+  milestoneTitles: string[]
 }) {
+  const milestoneCount = allocation.milestones.length
+  const escrowAmount = formatTokenAmount(allocation.allocated)
+
   return (
     <div className="space-y-5">
       <div className="p-4 rounded-xl bg-primary/10 border border-primary/20 text-center space-y-1">
         <p className="text-sm text-muted-foreground">Total Escrow Amount</p>
-        <p className="text-4xl font-bold text-primary">
-          {totalBudget.toLocaleString()}
+        <p className="text-4xl font-bold text-primary break-words">
+          {escrowAmount}
         </p>
         <p className="text-sm text-muted-foreground">
           across {milestoneCount} milestone{milestoneCount !== 1 ? 's' : ''}
         </p>
       </div>
 
-      <FormField
-        control={form.control}
-        name="currency"
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel>Currency</FormLabel>
-            <Select onValueChange={field.onChange} value={field.value}>
-              <FormControl>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select currency" />
-                </SelectTrigger>
-              </FormControl>
-              <SelectContent>
-                {CURRENCIES.map((c) => (
-                  <SelectItem key={c} value={c}>
-                    {c}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <FormMessage />
-          </FormItem>
-        )}
+      <BudgetAllocationSummary
+        title="Final allocation summary"
+        allocation={allocation}
+        currency={currency}
+        milestoneTitles={milestoneTitles}
       />
 
       <FormField
@@ -731,7 +910,7 @@ function StepBudget({
       <div className="p-3 rounded-lg bg-muted/30 border border-border/40 text-sm text-muted-foreground">
         <p className="font-semibold text-foreground mb-1">💡 How escrow works</p>
         <p>
-          {totalBudget.toLocaleString()} {currency} will be locked in a Stellar smart contract.
+          {escrowAmount} {currency} will be locked in a Stellar smart contract.
           Funds are released to the freelancer only after you approve each milestone.
         </p>
       </div>
@@ -743,13 +922,16 @@ function StepBudget({
 
 function StepConfirm({
   values,
-  totalBudget,
+  allocation,
   deployError,
 }: {
   values: FullFormValues
-  totalBudget: number
+  allocation: BudgetAllocation
   deployError: string | null
 }) {
+  const withCurrency = (units: bigint | null) =>
+    units === null ? '—' : `${formatTokenAmount(units)} ${values.currency}`
+
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
@@ -788,7 +970,7 @@ function StepConfirm({
               )}
             </span>
             <span className="font-semibold shrink-0">
-              {Number(m.amount).toLocaleString()} {values.currency}
+              {withCurrency(allocation.milestones[i]?.units ?? null)}
             </span>
           </div>
         ))}
@@ -797,11 +979,14 @@ function StepConfirm({
       {/* Budget */}
       <Section title="Budget">
         <Row label="Currency" value={values.currency} />
+        <Row label="Total budget" value={withCurrency(allocation.total)} />
+        <Row label="Allocated" value={withCurrency(allocation.allocated)} />
+        <Row label="Remaining" value={withCurrency(allocation.remaining)} />
         {values.terms && <Row label="Terms" value={values.terms} multiline />}
         <div className="flex justify-between items-center pt-2 border-t border-border/40 mt-2">
           <span className="font-semibold">Total Escrow</span>
           <span className="text-lg font-bold text-primary">
-            {totalBudget.toLocaleString()} {values.currency}
+            {withCurrency(allocation.allocated)}
           </span>
         </div>
       </Section>
