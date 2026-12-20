@@ -5,3 +5,5 @@ export * from "./proposal-status-badge";
 export * from "./proposal-confirm-dialog";
 export * from "./proposal-skeleton";
 export * from "./proposal-empty-state";
+export * from "./proposal-comparison-view";
+export * from "./proposal-comparison-skeleton";
