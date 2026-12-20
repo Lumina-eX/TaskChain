@@ -66,6 +66,10 @@ function profileRow(overrides: Record<string, unknown> = {}) {
       review_count: 4,
       average_rating: '4.2500',
       active_engagements: 0,
+      availability_status: 'available',
+      weekly_hours: 40,
+      next_available_date: '2026-12-31',
+      max_concurrent_projects: 3,
       completed_contracts: 9,
       ...overrides,
     },
@@ -121,7 +125,12 @@ describe('GET /api/public/freelancers/[id]', () => {
       skills: ['rust', 'soroban'],
       userType: 'freelancer',
       walletAddress: 'GABC123',
-      availability: { status: 'available', activeEngagements: 0 },
+      availability: {
+        status: 'available',
+        weeklyHours: 40,
+        nextAvailableDate: '2026-12-31',
+        maxConcurrentProjects: 3,
+      },
       ratings: { average: 4.25, reviewCount: 4, storedRating: 4.5 },
       stats: { completedContracts: 9, completedJobs: 12 },
       memberSince: '2026-01-05T10:00:00.000Z',
@@ -146,11 +155,16 @@ describe('GET /api/public/freelancers/[id]', () => {
   })
 
   it('reports busy when the freelancer has active engagements', async () => {
-    queueSql(profileRow({ active_engagements: 2 }))
+    queueSql(profileRow({ availability_status: 'busy' }))
 
     const response = await getProfile(makeRequest(), routeContext('7'))
     const { data } = await response.json()
-    expect(data.availability).toEqual({ status: 'busy', activeEngagements: 2 })
+    expect(data.availability).toEqual({
+      status: 'busy',
+      weeklyHours: 40,
+      nextAvailableDate: '2026-12-31',
+      maxConcurrentProjects: 3,
+    })
   })
 
   it('reports a null average rating when there are no reviews', async () => {
