@@ -87,8 +87,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         accessToken: session.accessToken,
         accessTokenExpiresAt: session.accessTokenExpiresAt.toISOString(),
         refreshTokenExpiresAt: session.refreshTokenExpiresAt.toISOString(),
+        deprecation: 'Deprecated: use POST /api/auth/sep10/verify (SEP-10).',
       },
-      { status: 200 }
+      {
+        status: 200,
+        headers: {
+          Deprecation: 'version="legacy-nonce-auth"',
+          Link: '</api/auth/sep10/verify>; rel="successor-version"',
+        },
+      }
     )
     setSessionCookies(response, session)
     return response

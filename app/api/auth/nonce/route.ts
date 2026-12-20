@@ -37,12 +37,22 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     await saveNonce({ walletAddress: normalizedWallet, nonceHash: sha256Hex(nonce), expiresAt })
 
-    return NextResponse.json({
-      walletAddress: normalizedWallet,
-      nonce,
-      message: buildAuthMessage(normalizedWallet, nonce),
-      expiresAt: expiresAt.toISOString(),
-    }, { status: 200 })
+    return NextResponse.json(
+      {
+        walletAddress: normalizedWallet,
+        nonce,
+        message: buildAuthMessage(normalizedWallet, nonce),
+        expiresAt: expiresAt.toISOString(),
+        deprecation: 'Deprecated: use POST /api/auth/sep10/challenge (SEP-10).',
+      },
+      {
+        status: 200,
+        headers: {
+          Deprecation: 'version="legacy-nonce-auth"',
+          Link: '</api/auth/sep10/challenge>; rel="successor-version"',
+        },
+      }
+    )
   } catch {
     return NextResponse.json({ error: 'Failed to create auth nonce', code: 'NONCE_ISSUE_FAILED' }, { status: 500 })
   }
