@@ -48,6 +48,13 @@ import {
 import { sorobanEscrowAdapter } from './blockchain'
 import { escrowRepository } from './repository'
 import {
+  assetRegistry,
+  isValidContractAddress,
+  validateAssetMetadata,
+  type AssetRegistry,
+} from './assets'
+import { parseStellarAmount } from './amount'
+import {
   executeCriticalOperation,
   type CriticalOperationType,
   initializeFailSafe,
@@ -62,7 +69,8 @@ export class EscrowService {
 
   constructor(
     private readonly blockchain: IEscrowBlockchainAdapter = sorobanEscrowAdapter,
-    private readonly repo: IEscrowRepository = escrowRepository
+    private readonly repo: IEscrowRepository = escrowRepository,
+    private readonly assets: AssetRegistry = assetRegistry
   ) {}
 
   /**
@@ -96,6 +104,7 @@ export class EscrowService {
     if (!input.freelancerId) throw new EscrowValidationError('freelancerId is required')
     if (!input.clientWalletAddress) throw new EscrowValidationError('clientWalletAddress is required')
     if (!input.freelancerWalletAddress) throw new EscrowValidationError('freelancerWalletAddress is required')
+    await this.assertSupportedAsset(input.currency, input.assetContractAddress)
 
     if (input.milestones && input.milestones.length > 0) {
       this.assertMilestonesMatchTotal(input.milestones, input.totalAmount)
@@ -115,6 +124,7 @@ export class EscrowService {
         freelancerAddress: input.freelancerWalletAddress,
         totalAmount: input.totalAmount,
         currency: input.currency ?? 'USDC',
+        assetContractAddress: input.assetContractAddress,
       })
     } catch (err) {
       if (err instanceof EscrowBlockchainError) throw err
@@ -167,6 +177,7 @@ export class EscrowService {
     if (!input.fundingTxHash) throw new EscrowValidationError('fundingTxHash is required')
 
     const contract = await this.requireContract(input.contractId)
+    await this.assertSupportedAsset(contract.currency, input.assetContractAddress)
 
     // --- Authorisation: only the client can fund ---
     await this.assertIsClient(contract, input.callerWalletAddress)
@@ -211,6 +222,7 @@ export class EscrowService {
           txHash: input.fundingTxHash,
           expectedAmount: input.amount,
           currency: contract.currency,
+          assetContractAddress: input.assetContractAddress,
         })
 
         if (!verification.verified) {
@@ -695,9 +707,12 @@ export class EscrowService {
    * Validate that a string represents a positive finite number.
    */
   private assertValidAmount(value: string, field: string): void {
-    const n = Number(value)
-    if (!Number.isFinite(n) || n <= 0) {
-      throw new EscrowValidationError(`${field} must be a positive number string`)
+    try {
+      parseStellarAmount(value)
+    } catch {
+      throw new EscrowValidationError(
+        `${field} must be a positive decimal string with no more than 7 decimal places`
+      )
     }
   }
 
@@ -709,11 +724,42 @@ export class EscrowService {
     milestones: Array<{ amount: string }>,
     totalAmount: string
   ): void {
-    const sum = milestones.reduce((acc, m) => acc + Number(m.amount), 0)
-    const total = Number(totalAmount)
-    if (Math.abs(sum - total) > 0.000001) {
+    let sum: bigint
+    let total: bigint
+    try {
+      sum = milestones.reduce(
+        (acc, milestone) => acc + parseStellarAmount(milestone.amount),
+        BigInt(0)
+      )
+      total = parseStellarAmount(totalAmount)
+    } catch {
       throw new EscrowValidationError(
-        `Sum of milestone amounts (${sum}) must equal totalAmount (${total})`
+        'Milestone amounts must be valid Stellar amounts'
+      )
+    }
+    if (sum !== total) {
+      throw new EscrowValidationError(
+        'Milestone amounts must add up to the contract total'
+      )
+    }
+  }
+
+  private async assertSupportedAsset(
+    code: string,
+    contractAddress: string
+  ): Promise<void> {
+    if (!isValidContractAddress(contractAddress)) {
+      throw new EscrowValidationError('assetContractAddress is malformed')
+    }
+
+    const networkPassphrase =
+      process.env.STELLAR_NETWORK_PASSPHRASE ??
+      'Test SDF Network ; September 2015'
+    const asset = await this.assets.resolve(networkPassphrase, code)
+    if (asset) validateAssetMetadata(asset)
+    if (!asset || asset.contractAddress !== contractAddress) {
+      throw new EscrowValidationError(
+        `Asset ${code} is not supported on this Stellar network`
       )
     }
   }
