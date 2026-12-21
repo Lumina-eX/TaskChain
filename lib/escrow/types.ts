@@ -150,6 +150,7 @@ export interface CreateEscrowInput {
   freelancerWalletAddress: string
   totalAmount: string
   currency: string
+  assetContractAddress: string
   terms?: string
   milestones?: MilestoneInput[]
 }
@@ -171,6 +172,8 @@ export interface FundEscrowInput {
   fundingTxHash: string
   /** Amount funded — validated against contract total */
   amount: string
+  /** Soroban contract address of the token used for funding */
+  assetContractAddress: string
 }
 
 /** Result returned from fundEscrow */
@@ -264,6 +267,7 @@ export interface IEscrowBlockchainAdapter {
     freelancerAddress: string
     totalAmount: string
     currency: string
+    assetContractAddress: string
   }): Promise<{ contractAddress: string; txHash: string; networkPassphrase: string }>
 
   /**
@@ -275,6 +279,7 @@ export interface IEscrowBlockchainAdapter {
     txHash: string
     expectedAmount: string
     currency: string
+    assetContractAddress: string
   }): Promise<{ verified: boolean; onChainAmount: string }>
 
   /**

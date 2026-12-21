@@ -94,6 +94,8 @@ pub enum DataKey {
     PendingDeadline(u32),
     ExpiredFrom(u32),
     ResolvedToFreelancer(u32),
+    SupportedToken(Address),
+    SupportedTokens,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,6 +134,12 @@ pub enum Error {
     DuplicateMilestoneId = 15,
     /// ERR_INSUFFICIENT_BALANCE
     InsufficientBalance = 16,
+    /// ERR_INVALID_TOKEN_METADATA
+    InvalidTokenMetadata = 17,
+    /// ERR_UNSUPPORTED_TOKEN
+    UnsupportedToken = 18,
+    /// ERR_AMOUNT_OVERFLOW
+    AmountOverflow = 19,
 }
 
 /// Standardized event schemas. Topics are indexed by Soroban RPC consumers;
@@ -147,6 +155,17 @@ pub struct EscrowCreated {
     pub arbiter: Address,
     pub token: Address,
     pub milestone_count: u32,
+}
+
+#[contractevent]
+pub struct TokenAllowlistUpdated {
+    #[topic]
+    pub contract_id: Address,
+    #[topic]
+    pub actor: Address,
+    #[topic]
+    pub token: Address,
+    pub supported: bool,
 }
 
 #[contractevent]
@@ -408,6 +427,11 @@ impl EscrowContract {
             return Err(Error::MilestoneNotFound);
         }
 
+        let token_client = token::Client::new(&env, &token);
+        if token_client.decimals() != 7 {
+            return Err(Error::InvalidTokenMetadata);
+        }
+
         let mut ids = Vec::new(&env);
         for i in 0..milestones.len() {
             let mut milestone = milestones.get(i).unwrap();
@@ -435,6 +459,10 @@ impl EscrowContract {
         env.storage().instance().set(&DataKey::Freelancer, &freelancer);
         env.storage().instance().set(&DataKey::Arbiter, &arbiter);
         env.storage().instance().set(&DataKey::Token, &token);
+        env.storage().instance().set(&DataKey::SupportedToken(token.clone()), &true);
+        let mut supported_tokens = Vec::new(&env);
+        supported_tokens.push_back(token.clone());
+        env.storage().instance().set(&DataKey::SupportedTokens, &supported_tokens);
         env.storage().instance().set(&DataKey::MilestoneIds, &ids);
         env.storage().instance().set(&DataKey::IsFunded, &false);
 
@@ -486,7 +514,9 @@ impl EscrowContract {
             if milestone.deadline > 0 && env.ledger().timestamp() > milestone.deadline {
                 return Err(Error::DeadlineExceeded);
             }
-            total_amount += milestone.amount;
+            total_amount = total_amount
+                .checked_add(milestone.amount)
+                .ok_or(Error::AmountOverflow)?;
         }
 
         if total_amount <= 0 {
@@ -494,7 +524,18 @@ impl EscrowContract {
         }
 
         let token_address: Address = env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)?;
+        let supported: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::SupportedToken(token_address.clone()))
+            .unwrap_or(false);
+        if !supported {
+            return Err(Error::UnsupportedToken);
+        }
         let token_client = token::Client::new(&env, &token_address);
+        if token_client.decimals() != 7 {
+            return Err(Error::InvalidTokenMetadata);
+        }
         token_client.transfer(&client, &env.current_contract_address(), &total_amount);
 
         for i in 0..ids.len() {
@@ -1125,6 +1166,75 @@ impl EscrowContract {
 
     pub fn get_token(env: Env) -> Result<Address, Error> {
         env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)
+    }
+
+    pub fn set_supported_token(
+        env: Env,
+        token: Address,
+        supported: bool,
+    ) -> Result<(), Error> {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+
+        let key = DataKey::SupportedToken(token.clone());
+        let was_supported: bool = env.storage().instance().get(&key).unwrap_or(false);
+        if supported {
+            let token_client = token::Client::new(&env, &token);
+            if token_client.decimals() != 7 {
+                return Err(Error::InvalidTokenMetadata);
+            }
+            if !was_supported {
+                env.storage().instance().set(&key, &true);
+                let mut supported_tokens: Vec<Address> = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::SupportedTokens)
+                    .unwrap_or(Vec::new(&env));
+                supported_tokens.push_back(token.clone());
+                env.storage().instance().set(&DataKey::SupportedTokens, &supported_tokens);
+            }
+        } else {
+            env.storage().instance().remove(&key);
+            if was_supported {
+                let supported_tokens: Vec<Address> = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::SupportedTokens)
+                    .unwrap_or(Vec::new(&env));
+                let mut updated_tokens = Vec::new(&env);
+                for i in 0..supported_tokens.len() {
+                    let current = supported_tokens.get(i).unwrap();
+                    if current != token {
+                        updated_tokens.push_back(current);
+                    }
+                }
+                env.storage().instance().set(&DataKey::SupportedTokens, &updated_tokens);
+            }
+        }
+
+        TokenAllowlistUpdated {
+            contract_id: env.current_contract_address(),
+            actor: admin,
+            token,
+            supported,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    pub fn is_supported_token(env: Env, token: Address) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::SupportedToken(token))
+            .unwrap_or(false)
+    }
+
+    pub fn get_supported_tokens(env: Env) -> Vec<Address> {
+        env.storage()
+            .instance()
+            .get(&DataKey::SupportedTokens)
+            .unwrap_or(Vec::new(&env))
     }
 
     pub fn is_funded(env: Env) -> bool {

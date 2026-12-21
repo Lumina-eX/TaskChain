@@ -13,6 +13,7 @@
     "worker": "tsx scripts/worker.ts",
     "sync-worker": "tsx scripts/sync-worker.ts",
     "deadline-monitor": "tsx scripts/deadline-monitor.ts",
+    "escrow-integrity-monitor": "tsx scripts/escrow-integrity-worker.ts",
     "tx-worker": "tsx scripts/tx-recovery-worker.ts",
     "job-worker": "tsx scripts/job-worker.ts",
     "migrate": "tsx scripts/migrate.ts",

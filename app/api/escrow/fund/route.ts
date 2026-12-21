@@ -11,6 +11,7 @@
  *   contractId    string (UUID)
  *   fundingTxHash string  — on-chain transaction hash
  *   amount        string  — amount funded, e.g. "500.00"
+ *   assetContractAddress string — Soroban token contract address
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -30,6 +31,7 @@ export const POST = withRbac('escrow:fund', withIdempotency('escrow_fund', async
       callerWalletAddress: auth.walletAddress,
       fundingTxHash: body.fundingTxHash as string,
       amount: body.amount as string,
+      assetContractAddress: body.assetContractAddress as string,
     })
 
     const amount = `${body.amount} ${result.contract.currency}`

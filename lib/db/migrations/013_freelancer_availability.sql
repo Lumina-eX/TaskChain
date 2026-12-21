@@ -54,3 +54,20 @@ CREATE INDEX IF NOT EXISTS idx_users_freelancer_availability_status
 CREATE INDEX IF NOT EXISTS idx_users_freelancer_next_available_date
   ON users (next_available_date)
   WHERE role IN ('freelancer', 'both') AND next_available_date IS NOT NULL;
+
+-- Legacy per-user availability table retained for compatibility with code paths
+-- that still read/write it. New code should prefer the users columns above.
+CREATE TABLE IF NOT EXISTS freelancer_availability (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  status VARCHAR(20) NOT NULL DEFAULT 'available'
+    CHECK (status IN ('available', 'busy', 'unavailable')),
+  weekly_hours INTEGER NOT NULL DEFAULT 40
+    CHECK (weekly_hours BETWEEN 1 AND 168),
+  next_available_date DATE,
+  max_concurrent_projects INTEGER NOT NULL DEFAULT 3
+    CHECK (max_concurrent_projects BETWEEN 1 AND 20),
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_freelancer_availability_status
+  ON freelancer_availability(status);

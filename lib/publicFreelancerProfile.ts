@@ -27,6 +27,7 @@ import { NextResponse } from 'next/server'
 
 import { sql } from '@/lib/db'
 import { getFreelancerReputation, type ReputationMetrics } from '@/lib/reputation'
+import type { AvailabilityStatus } from '@/lib/freelancerAvailability'
 
 /**
  * Columns that exist on the underlying tables and are intentionally *not*
@@ -59,8 +60,8 @@ export const PUBLIC_DEFAULT_LIMIT = 20
 export const PUBLIC_MAX_LIMIT = 100
 
 /**
- * Job states that mean the freelancer is currently engaged. Used to derive
- * `availability`, which the `users` table does not store.
+ * Job states that mean the freelancer is currently engaged. These are kept
+ * for the profile's internal aggregate query but are not exposed publicly.
  */
 export const ACTIVE_JOB_STATUSES = ['assigned', 'in_progress', 'in_review'] as const
 
@@ -70,7 +71,6 @@ export const COMPLETED_CONTRACT_STATUS = 'completed'
 // ---------- Public response types ------------------------------------------
 
 export type AvailabilityStatus = 'available' | 'busy' | 'unavailable'
-
 export interface PublicFreelancerProfile {
   id: number
   username: string
@@ -236,6 +236,10 @@ interface ProfileRow {
   review_count: number
   average_rating: string | number | null
   active_engagements: number
+  availability_status: AvailabilityStatus | null
+  weekly_hours: number | string | null
+  next_available_date: Date | string | null
+  max_concurrent_projects: number | string | null
   completed_contracts: number
   availability_status: string | null
   weekly_working_hours: number | string | null
@@ -326,8 +330,6 @@ function toAvailabilityStatus(value: string | null | undefined): AvailabilitySta
 }
 
 export function mapProfileRow(row: ProfileRow): PublicFreelancerProfile {
-  const activeEngagements = toCount(row.active_engagements)
-
   return {
     id: row.id,
     username: row.username,
@@ -338,10 +340,11 @@ export function mapProfileRow(row: ProfileRow): PublicFreelancerProfile {
     availability: {
       status: toAvailabilityStatus(row.availability_status),
       activeEngagements,
+      weeklyHours: toCount(row.weekly_hours) || 40,
       weeklyWorkingHours: toNumber(row.weekly_working_hours),
-      nextAvailableDate: toIso(row.next_available_date ?? null),
+      nextAvailableDate: toIso(row.next_available_date)?.slice(0, 10) ?? null,
       timezone: row.timezone ?? null,
-      maxConcurrentProjects: toNumber(row.max_concurrent_projects),
+      maxConcurrentProjects: toCount(row.max_concurrent_projects) || 3,
     },
     ratings: {
       average: toRating(row.average_rating),
@@ -508,6 +511,10 @@ export async function getPublicProfile(
       u.next_available_date,
       u.timezone,
       u.max_concurrent_projects,
+      fa.status AS availability_status,
+      fa.weekly_hours,
+      fa.next_available_date,
+      fa.max_concurrent_projects,
       (
         SELECT COUNT(*)::int
         FROM reviews r
@@ -531,6 +538,7 @@ export async function getPublicProfile(
           AND c.status = 'completed'
       ) AS completed_contracts
     FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
     WHERE u.id = ${freelancerId}
       AND u.user_type IN ('freelancer', 'both')
     LIMIT 1

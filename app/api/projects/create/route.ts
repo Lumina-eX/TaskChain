@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { sql } from '@/lib/db'
 import { z } from 'zod'
 import { withRbac, RbacContext } from '@/lib/auth/rbacMiddleware'
+import { calculateBudgetAllocation } from '@/lib/budget-allocation'
 
 const MOCK_WALLET = 'GMOCKUSER1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ123456'
 
@@ -65,6 +66,17 @@ export const POST = withRbac('project:create', async (request: NextRequest, auth
   const parsed = bodySchema.safeParse(raw)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
+  }
+
+  const allocation = calculateBudgetAllocation({
+    totalBudget: parsed.data.totalAmount,
+    milestones: parsed.data.milestones,
+  })
+  if (!allocation.valid) {
+    return NextResponse.json(
+      { error: 'Invalid budget allocation', details: allocation.errors },
+      { status: 400 }
+    )
   }
 
   try {

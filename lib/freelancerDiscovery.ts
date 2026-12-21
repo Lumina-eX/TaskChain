@@ -130,6 +130,7 @@ interface UserRow {
   next_available_date: Date | string | null
   timezone: string | null
   max_concurrent_projects: number | string | null
+  availability: AvailabilityStatus | null
 }
 
 interface UserRowWithCount extends UserRow {
@@ -270,7 +271,7 @@ function buildWhereFragment(
     : null
   const skillArray = params.skills.length > 0 ? params.skills : []
   const ratingFloor = params.minRating ?? 0
-  const availabilityFilter = params.availabilityStatus ?? null
+  const availabilityFilter = params.availabilityStatus ?? params.availability ?? null
 
   return sql`
     u.user_type IN ('freelancer', 'both')
@@ -294,7 +295,7 @@ function buildWhereFragment(
     )
     AND (
       ${availabilityFilter}::text IS NULL
-      OR COALESCE(u.availability_status, ${DEFAULT_AVAILABILITY_STATUS}) = ${availabilityFilter}
+      OR COALESCE(fa.status, ${DEFAULT_AVAILABILITY_STATUS}) = ${availabilityFilter}
     )
   `
 }
@@ -361,8 +362,10 @@ export async function listFreelancers(
       u.next_available_date,
       u.timezone,
       u.max_concurrent_projects,
+      COALESCE(fa.status, 'available') AS availability,
       COUNT(*) OVER() AS total_count
     FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
     WHERE ${where}
     ORDER BY ${orderBy}
     LIMIT ${params.limit}
@@ -389,7 +392,10 @@ export async function listFreelancers(
 async function countFreelancers(params: ListFreelancersParams): Promise<number> {
   const where = buildWhereFragment(params)
   const rows = (await sql`
-    SELECT COUNT(*) AS count FROM users u WHERE ${where}
+    SELECT COUNT(*) AS count
+    FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
+    WHERE ${where}
   `) as Array<{ count: string | number }>
   const value = rows[0]?.count ?? 0
   return typeof value === 'number' ? value : parseInt(String(value), 10) || 0
@@ -429,8 +435,10 @@ export async function getFreelancerById(
       u.weekly_working_hours,
       u.next_available_date,
       u.timezone,
-      u.max_concurrent_projects
+      u.max_concurrent_projects,
+      COALESCE(fa.status, 'available') AS availability
     FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
     WHERE u.id = ${id} AND u.user_type IN ('freelancer', 'both')
     LIMIT 1
   `) as UserRow[]
@@ -456,6 +464,7 @@ function parseOptionalRating(value: string | null): number | null {
   ) {
     return parsed
   }
+
   throw new FreelancerDiscoveryError(
     'INVALID_MIN_RATING',
     `minRating must be an integer between ${FREELANCER_MIN_RATING} and ${FREELANCER_MAX_RATING}`,
@@ -547,6 +556,7 @@ export function parseDiscoveryParams(
   const minRating = parseOptionalRating(
     searchParams.get('minRating') ?? searchParams.get('rating'),
   )
+  const availability = parseAvailability(searchParams.get('availability'))
   const availabilityStatus = parseAvailabilityFilter(
     searchParams.get('availability'),
   )

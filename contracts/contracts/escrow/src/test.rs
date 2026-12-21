@@ -165,6 +165,25 @@ fn test_happy_path() {
 }
 
 #[test]
+fn test_admin_can_update_token_allowlist() {
+    let setup = setup_test();
+    initialize_single_milestone(&setup, 100);
+
+    assert!(setup.escrow_client.is_supported_token(&setup.token_address));
+    assert_eq!(
+        setup.escrow_client.get_supported_tokens().get(0),
+        Some(setup.token_address.clone())
+    );
+
+    setup.escrow_client.set_supported_token(&setup.token_address, &false);
+    assert!(!setup.escrow_client.is_supported_token(&setup.token_address));
+    assert_eq!(setup.escrow_client.get_supported_tokens().len(), 0);
+
+    setup.escrow_client.set_supported_token(&setup.token_address, &true);
+    assert!(setup.escrow_client.is_supported_token(&setup.token_address));
+}
+
+#[test]
 fn test_voluntary_refund() {
     let setup = setup_test();
     let escrow = setup.escrow_client;

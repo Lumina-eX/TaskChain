@@ -16,6 +16,7 @@
  *   freelancerWalletAddress string
  *   totalAmount          string  e.g. "500.00"
  *   currency             string  e.g. "USDC"
+ *   assetContractAddress string  — Soroban token contract address
  *   terms?               string
  *   milestones?          Array<{ title, amount, description?, dueDate? }>
  */
@@ -57,6 +58,7 @@ export const POST = withAuth(withIdempotency('escrow_create', async (
       freelancerWalletAddress: body.freelancerWalletAddress as string,
       totalAmount: body.totalAmount as string,
       currency: (body.currency as string) ?? 'USDC',
+      assetContractAddress: body.assetContractAddress as string,
       terms: body.terms as string | undefined,
       milestones: body.milestones as Array<{
         title: string
