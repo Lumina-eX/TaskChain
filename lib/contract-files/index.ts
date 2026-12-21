@@ -8,4 +8,7 @@ export type {
   UploadFileParams,
   DeleteFileParams,
   FileAccessCheckResult,
+  ContractFileVersion,
+  ContractFileWithMilestone,
+  FileVersionHistoryResponse,
 } from './types'

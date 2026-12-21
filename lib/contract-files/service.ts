@@ -14,6 +14,7 @@ import {
   type FileAccessCheckResult,
   type FileDownload,
   type FileListResponse,
+  type MilestoneFileGroup,
   type UploadFileParams,
 } from './types'
 
@@ -216,6 +217,21 @@ export class ContractFileService {
   }
 
   /**
+   * Resolve a contract id from a project id (contracts.project_id)
+   */
+  async getContractIdByProjectId(projectId: number): Promise<number | null> {
+    const rows = await sql<{ id: number }>`
+      SELECT id FROM contracts WHERE project_id = ${projectId} LIMIT 1
+    `
+
+    if (rows.length === 0) {
+      return null
+    }
+
+    return Number(rows[0].id)
+  }
+
+  /**
    * List files for a contract
    */
   async listFiles(
@@ -264,17 +280,21 @@ export class ContractFileService {
         cf.file_hash,
         cf.version,
         cf.is_latest_version,
+        cf.is_deleted,
         cf.description,
         cf.tags,
         cf.created_at,
         u.username AS uploader_username,
         u.wallet_address AS uploader_wallet,
+        m.title AS milestone_title,
+        m.status AS milestone_status,
         EXISTS(
           SELECT 1 FROM contract_files cf2
           WHERE cf2.parent_file_id = cf.id OR cf2.id = cf.parent_file_id
         ) AS has_previous_versions
       FROM contract_files cf
       LEFT JOIN users u ON u.id = cf.uploaded_by
+      LEFT JOIN milestones m ON m.id = cf.milestone_id
       WHERE cf.contract_id = ${contractId}
         ${deletedCondition}
         ${milestoneCondition}
@@ -293,6 +313,145 @@ export class ContractFileService {
         hasMore: offset + files.length < total,
       },
     }
+  }
+
+  /**
+   * List files for a contract grouped by milestone.
+   * Includes milestone title/status via LEFT JOIN and, when requested,
+   * soft-deleted rows so the UI can surface unavailable/deleted state.
+   */
+  async listFilesByMilestone(
+    contractId: number,
+    params: {
+      includeDeleted?: boolean
+      includeHistorical?: boolean
+    } = {}
+  ): Promise<MilestoneFileGroup[]> {
+    const includeDeleted = params.includeDeleted ?? false
+    const includeHistorical = params.includeHistorical ?? false
+
+    const deletedCondition = includeDeleted
+      ? sql``
+      : sql`AND cf.is_deleted = FALSE`
+
+    const latestCondition = includeHistorical
+      ? sql``
+      : sql`AND cf.is_latest_version = TRUE`
+
+    const files = await sql<ContractFileListItem>`
+      SELECT
+        cf.id,
+        cf.contract_id,
+        cf.milestone_id,
+        cf.uploaded_by,
+        cf.original_filename,
+        cf.mime_type,
+        cf.file_size,
+        cf.file_hash,
+        cf.version,
+        cf.is_latest_version,
+        cf.is_deleted,
+        cf.description,
+        cf.tags,
+        cf.created_at,
+        u.username AS uploader_username,
+        u.wallet_address AS uploader_wallet,
+        m.title AS milestone_title,
+        m.status AS milestone_status,
+        EXISTS(
+          SELECT 1 FROM contract_files cf2
+          WHERE cf2.parent_file_id = cf.id OR cf2.id = cf.parent_file_id
+        ) AS has_previous_versions
+      FROM contract_files cf
+      LEFT JOIN users u ON u.id = cf.uploaded_by
+      LEFT JOIN milestones m ON m.id = cf.milestone_id
+      WHERE cf.contract_id = ${contractId}
+        ${deletedCondition}
+        ${latestCondition}
+      ORDER BY cf.milestone_id NULLS LAST, cf.created_at DESC, cf.id DESC
+    `
+
+    const groups = new Map<string, MilestoneFileGroup>()
+
+    for (const file of files) {
+      const key = file.milestone_id === null || file.milestone_id === undefined
+        ? 'unassigned'
+        : String(file.milestone_id)
+
+      let group = groups.get(key)
+      if (!group) {
+        group = {
+          milestone_id: file.milestone_id ?? null,
+          milestone_title: file.milestone_title ?? null,
+          milestone_status: file.milestone_status ?? null,
+          files: [],
+        }
+        groups.set(key, group)
+      }
+
+      group.files.push(file)
+    }
+
+    return Array.from(groups.values())
+  }
+
+  /**
+   * List all versions in a file lineage, walking parent_file_id links.
+   * Includes historical and soft-deleted rows, ordered by version desc.
+   */
+  async listFileVersions(fileId: number): Promise<ContractFileWithUploader[]> {
+    const seedRows = await sql<{ id: number; parent_file_id: number | null }>`
+      SELECT id, parent_file_id FROM contract_files WHERE id = ${fileId} LIMIT 1
+    `
+
+    if (seedRows.length === 0) {
+      return []
+    }
+
+    // Walk up to the root of the lineage
+    let rootId = Number(seedRows[0].id)
+    let parentId = seedRows[0].parent_file_id
+    const visited = new Set<number>([rootId])
+
+    while (parentId !== null && parentId !== undefined) {
+      const nextId = Number(parentId)
+      if (visited.has(nextId)) {
+        break
+      }
+      visited.add(nextId)
+
+      const parentRows = await sql<{ id: number; parent_file_id: number | null }>`
+        SELECT id, parent_file_id FROM contract_files WHERE id = ${nextId} LIMIT 1
+      `
+      if (parentRows.length === 0) {
+        break
+      }
+
+      rootId = Number(parentRows[0].id)
+      parentId = parentRows[0].parent_file_id
+    }
+
+    // Collect the full lineage starting from the root
+    const versions = await sql<ContractFileWithUploader>`
+      WITH RECURSIVE lineage AS (
+        SELECT cf.*
+        FROM contract_files cf
+        WHERE cf.id = ${rootId}
+        UNION ALL
+        SELECT child.*
+        FROM contract_files child
+        INNER JOIN lineage l ON child.parent_file_id = l.id
+      )
+      SELECT
+        l.*,
+        u.username AS uploader_username,
+        u.wallet_address AS uploader_wallet
+      FROM lineage l
+      LEFT JOIN users u ON u.id = l.uploaded_by
+      ORDER BY l.version DESC, l.id DESC
+    `
+
+    return versions
   }
 
   /**

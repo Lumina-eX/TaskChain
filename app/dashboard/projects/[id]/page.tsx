@@ -19,6 +19,7 @@ import {
 import { ReviewsList } from "@/components/ui/reviews-list";
 import { AverageScoreDisplay } from "@/components/ui/average-score-display";
 import { ReviewsSummary } from "@/components/ui/reviews-summary";
+import { ProjectWorkspaceFiles } from "@/components/dashboard/project-workspace-files";
 
 interface Milestone {
   id: string;
@@ -96,6 +97,37 @@ function getAuthHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+interface CurrentUser {
+  id?: string | number;
+  username?: string;
+  email?: string;
+}
+
+function getCurrentUser(): CurrentUser | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem("tc_dev_user");
+    return raw ? (JSON.parse(raw) as CurrentUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isProjectParticipant(
+  project: ProjectDetail,
+  user: CurrentUser | null
+): boolean {
+  if (!user) return false;
+  const candidates = [user.username, user.email, user.id]
+    .filter((v) => v !== undefined && v !== null && v !== "")
+    .map((v) => String(v).toLowerCase());
+  if (candidates.length === 0) return false;
+  const participants = [project.client?.username, project.freelancer?.username]
+    .filter((v): v is string => Boolean(v))
+    .map((v) => v.toLowerCase());
+  return participants.some((p) => candidates.includes(p));
+}
+
 export default function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [project, setProject] = useState<ProjectDetail | null>(null);
@@ -104,6 +136,11 @@ export default function ProjectDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [showApprovalDialog, setShowApprovalDialog] = useState(false);
   const [now] = useState(() => Date.now());
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+
+  useEffect(() => {
+    setCurrentUser(getCurrentUser());
+  }, []);
 
   useEffect(() => {
     if (!id) return;
@@ -463,8 +500,9 @@ export default function ProjectDetailPage() {
 
         {/* Tabs */}
         <Tabs defaultValue="milestones" className="w-full">
-          <TabsList className="grid w-full grid-cols-2 bg-card/50 border-border/40 p-1">
+          <TabsList className="grid w-full grid-cols-3 bg-card/50 border-border/40 p-1">
             <TabsTrigger value="milestones">Milestones</TabsTrigger>
+            <TabsTrigger value="files">Files</TabsTrigger>
             <TabsTrigger value="activity">Activity</TabsTrigger>
           </TabsList>
 
@@ -524,6 +562,24 @@ export default function ProjectDetailPage() {
                   );
                 })}
               </div>
+            )}
+          </TabsContent>
+
+          <TabsContent value="files" className="space-y-4 mt-6">
+            {isProjectParticipant(project, currentUser) ? (
+              <ProjectWorkspaceFiles
+                projectId={project.id}
+                milestones={sortedMilestones}
+              />
+            ) : (
+              <Card className="p-8 flex flex-col items-center justify-center gap-3 text-center bg-card/50 border-border/40">
+                <AlertCircle className="h-8 w-8 text-destructive" />
+                <p className="font-semibold">Access restricted</p>
+                <p className="text-sm text-muted-foreground max-w-md">
+                  Project files are only available to authorized contract
+                  participants (the project client and assigned freelancer).
+                </p>
+              </Card>
             )}
           </TabsContent>
 
