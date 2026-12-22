@@ -1,0 +1,51 @@
+name: Deploy Soroban Escrow
+
+on:
+  workflow_dispatch:
+    inputs:
+      network:
+        description: "Target Stellar network"
+        required: true
+        type: choice
+        options:
+          - testnet
+          - mainnet
+      mainnet_confirmation:
+        description: 'Required only for mainnet: type I_APPROVE_MAINNET_DEPLOYMENT'
+        required: false
+        type: string
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.network == 'mainnet' && 'stellar-mainnet' || 'stellar-testnet' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+          targets: wasm32-unknown-unknown,wasm32v1-none
+          components: rustfmt,clippy
+
+      - name: Install Stellar CLI
+        run: |
+          cargo install stellar-cli --version 30.1.0 --locked
+          stellar --version
+
+      - name: Build and verify artifact
+        run: |
+          bash scripts/build-contract.sh
+          bash scripts/verify-artifact.sh
+
+      - name: Deploy escrow
+        env:
+          TASKCHAIN_TESTNET_DEPLOYER: ${{ secrets.TASKCHAIN_TESTNET_DEPLOYER }}
+          TASKCHAIN_MAINNET_DEPLOYER: ${{ secrets.TASKCHAIN_MAINNET_DEPLOYER }}
+          ESCROW_INITIALIZATION_PARAMS: ${{ github.workspace }}/config/initialization-${{ inputs.network }}.json
+          ESCROW_POST_DEPLOYMENT_STATE_JSON: ${{ secrets.ESCROW_POST_DEPLOYMENT_STATE_JSON }}
+          STELLAR_CONTRACT_WASM_HASH: ${{ secrets.STELLAR_CONTRACT_WASM_HASH }}
+          MAINNET_DEPLOY_APPROVAL: ${{ inputs.mainnet_confirmation }}
+        run: bash scripts/deploy-contract.sh "${{ inputs.network }}"
