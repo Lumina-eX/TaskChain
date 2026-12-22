@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::string::ToString;
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
-    Address, Env, String
+    Address, Env, String,
 };
 
 use crate::{DisputeContract, DisputeContractClient, DisputeStatus, Error};
@@ -49,10 +49,17 @@ fn test_create_dispute() {
     token_admin_client.mint(&caller, &disputed_amount);
 
     env.ledger().set_timestamp(1000);
-    
-    let dispute_id = client.create_dispute(&caller, &title, &description, 
-&duration, &disputed_amount, &winner, &loser);
-    
+
+    let dispute_id = client.create_dispute(
+        &caller,
+        &title,
+        &description,
+        &duration,
+        &disputed_amount,
+        &winner,
+        &loser,
+    );
+
     assert_eq!(dispute_id, 0);
     assert_eq!(client.get_dispute_count(), 1);
 
@@ -70,7 +77,7 @@ fn test_create_dispute() {
 fn test_voting_and_resolving() {
     let env = Env::default();
     env.mock_all_auths();
-    
+
     let contract_id = env.register_contract(None, DisputeContract);
     let client = DisputeContractClient::new(&env, &contract_id);
     let token_admin = Address::generate(&env);
@@ -93,10 +100,17 @@ fn test_voting_and_resolving() {
 
     let title = String::from_str(&env, "Dispute");
     let desc = String::from_str(&env, "Desc");
-    
+
     env.ledger().set_timestamp(1000);
-    let dispute_id = client.create_dispute(&caller, &title, &desc, &100, 
-&disputed_amount, &winner, &loser);
+    let dispute_id = client.create_dispute(
+        &caller,
+        &title,
+        &desc,
+        &100,
+        &disputed_amount,
+        &winner,
+        &loser,
+    );
 
     client.vote(&voter1, &dispute_id, &1000, &true);
     client.vote(&voter2, &dispute_id, &500, &false);

@@ -1,6 +1,7 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, contracterror, token, Address, Env, String, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env,
+    String, Vec,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,20 +450,28 @@ impl EscrowContract {
             milestone.status = MilestoneStatus::Created;
             milestone.client_approved = false;
             milestone.freelancer_approved = false;
-            env.storage().instance().set(&DataKey::Milestone(milestone.id), &milestone);
+            env.storage()
+                .instance()
+                .set(&DataKey::Milestone(milestone.id), &milestone);
             ids.push_back(milestone.id);
         }
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Version, &1u32);
         env.storage().instance().set(&DataKey::Client, &client);
-        env.storage().instance().set(&DataKey::Freelancer, &freelancer);
+        env.storage()
+            .instance()
+            .set(&DataKey::Freelancer, &freelancer);
         env.storage().instance().set(&DataKey::Arbiter, &arbiter);
         env.storage().instance().set(&DataKey::Token, &token);
-        env.storage().instance().set(&DataKey::SupportedToken(token.clone()), &true);
+        env.storage()
+            .instance()
+            .set(&DataKey::SupportedToken(token.clone()), &true);
         let mut supported_tokens = Vec::new(&env);
         supported_tokens.push_back(token.clone());
-        env.storage().instance().set(&DataKey::SupportedTokens, &supported_tokens);
+        env.storage()
+            .instance()
+            .set(&DataKey::SupportedTokens, &supported_tokens);
         env.storage().instance().set(&DataKey::MilestoneIds, &ids);
         env.storage().instance().set(&DataKey::IsFunded, &false);
 
@@ -497,20 +506,36 @@ impl EscrowContract {
     }
 
     pub fn fund(env: Env) -> Result<(), Error> {
-        let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
+        let client: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)?;
         client.require_auth();
 
-        let is_already_funded: bool = env.storage().instance().get(&DataKey::IsFunded).unwrap_or(false);
+        let is_already_funded: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::IsFunded)
+            .unwrap_or(false);
         if is_already_funded {
             return Err(Error::AlreadyFunded);
         }
 
-        let ids: Vec<u32> = env.storage().instance().get(&DataKey::MilestoneIds).ok_or(Error::NotInitialized)?;
+        let ids: Vec<u32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::MilestoneIds)
+            .ok_or(Error::NotInitialized)?;
         let mut total_amount: i128 = 0;
 
         for i in 0..ids.len() {
             let id = ids.get(i).unwrap();
-            let milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(id)).ok_or(Error::MilestoneNotFound)?;
+            let milestone: Milestone = env
+                .storage()
+                .instance()
+                .get(&DataKey::Milestone(id))
+                .ok_or(Error::MilestoneNotFound)?;
             if milestone.deadline > 0 && env.ledger().timestamp() > milestone.deadline {
                 return Err(Error::DeadlineExceeded);
             }
@@ -523,7 +548,11 @@ impl EscrowContract {
             return Err(Error::ZeroAmount);
         }
 
-        let token_address: Address = env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)?;
+        let token_address: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
         let supported: bool = env
             .storage()
             .instance()
@@ -540,15 +569,23 @@ impl EscrowContract {
 
         for i in 0..ids.len() {
             let id = ids.get(i).unwrap();
-            let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(id)).ok_or(Error::MilestoneNotFound)?;
+            let mut milestone: Milestone = env
+                .storage()
+                .instance()
+                .get(&DataKey::Milestone(id))
+                .ok_or(Error::MilestoneNotFound)?;
             if milestone.status == MilestoneStatus::Created {
                 milestone.status = MilestoneStatus::Funded;
             }
-            env.storage().instance().set(&DataKey::Milestone(id), &milestone);
+            env.storage()
+                .instance()
+                .set(&DataKey::Milestone(id), &milestone);
         }
 
         env.storage().instance().set(&DataKey::IsFunded, &true);
-        env.storage().instance().set(&DataKey::EscrowBalance, &total_amount);
+        env.storage()
+            .instance()
+            .set(&DataKey::EscrowBalance, &total_amount);
 
         EscrowFunded {
             contract_id: env.current_contract_address(),
@@ -561,10 +598,18 @@ impl EscrowContract {
     }
 
     pub fn start_milestone(env: Env, milestone_id: u32) -> Result<(), Error> {
-        let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
+        let freelancer: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)?;
         freelancer.require_auth();
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         if milestone.status != MilestoneStatus::Funded
             && milestone.status != MilestoneStatus::Extended
@@ -576,7 +621,9 @@ impl EscrowContract {
         }
 
         milestone.status = MilestoneStatus::InProgress;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
 
         MilestoneStarted {
             contract_id: env.current_contract_address(),
@@ -589,10 +636,18 @@ impl EscrowContract {
     }
 
     pub fn submit_milestone(env: Env, milestone_id: u32) -> Result<(), Error> {
-        let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
+        let freelancer: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)?;
         freelancer.require_auth();
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         if milestone.status != MilestoneStatus::InProgress {
             return Err(Error::InvalidMilestoneStatus);
@@ -602,7 +657,9 @@ impl EscrowContract {
         }
 
         milestone.status = MilestoneStatus::Submitted;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
 
         MilestoneSubmitted {
             contract_id: env.current_contract_address(),
@@ -617,10 +674,18 @@ impl EscrowContract {
     }
 
     pub fn approve(env: Env, milestone_id: u32) -> Result<(), Error> {
-        let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
+        let client: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)?;
         client.require_auth();
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         if milestone.status != MilestoneStatus::Submitted {
             return Err(Error::InvalidMilestoneStatus);
@@ -634,7 +699,9 @@ impl EscrowContract {
 
         milestone.client_approved = true;
         milestone.status = MilestoneStatus::Approved;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
 
         MilestoneApproved {
             contract_id: env.current_contract_address(),
@@ -647,10 +714,18 @@ impl EscrowContract {
     }
 
     pub fn freelancer_confirm(env: Env, milestone_id: u32) -> Result<(), Error> {
-        let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
+        let freelancer: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)?;
         freelancer.require_auth();
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         if milestone.status != MilestoneStatus::Approved {
             return Err(Error::InvalidMilestoneStatus);
@@ -663,7 +738,9 @@ impl EscrowContract {
         }
 
         milestone.freelancer_approved = true;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
 
         MilestoneConfirmed {
             contract_id: env.current_contract_address(),
@@ -678,14 +755,26 @@ impl EscrowContract {
     pub fn release(env: Env, milestone_id: u32, caller: Address) -> Result<(), Error> {
         caller.require_auth();
 
-        let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
-        let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
+        let client: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)?;
+        let freelancer: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)?;
 
         if caller != client {
             return Err(Error::Unauthorized);
         }
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         if milestone.status == MilestoneStatus::Released {
             return Err(Error::InvalidMilestoneStatus);
@@ -703,23 +792,39 @@ impl EscrowContract {
         if !milestone.client_approved {
             return Err(Error::InsufficientApprovals);
         }
-        
+
         let transfer_amount = milestone.amount;
-        let mut balance: i128 = env.storage().instance().get(&DataKey::EscrowBalance).unwrap_or(0);
+        let mut balance: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::EscrowBalance)
+            .unwrap_or(0);
         if balance < transfer_amount {
             return Err(Error::InsufficientBalance);
         }
         milestone.status = MilestoneStatus::Released;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
         env.storage()
             .instance()
             .remove(&DataKey::PendingDeadline(milestone_id));
         balance -= transfer_amount;
-        env.storage().instance().set(&DataKey::EscrowBalance, &balance);
+        env.storage()
+            .instance()
+            .set(&DataKey::EscrowBalance, &balance);
 
-        let token_address: Address = env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)?;
+        let token_address: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &token_address);
-        token_client.transfer(&env.current_contract_address(), &freelancer, &transfer_amount);
+        token_client.transfer(
+            &env.current_contract_address(),
+            &freelancer,
+            &transfer_amount,
+        );
 
         PaymentReleased {
             contract_id: env.current_contract_address(),
@@ -736,22 +841,32 @@ impl EscrowContract {
     pub fn refund(env: Env, milestone_id: u32, caller: Address) -> Result<(), Error> {
         caller.require_auth();
 
-        let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
-        let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
+        let freelancer: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)?;
+        let client: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)?;
         if caller != freelancer && caller != client {
             return Err(Error::Unauthorized);
         }
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         match milestone.status {
             MilestoneStatus::Expired => {
                 if caller != client {
                     return Err(Error::Unauthorized);
                 }
-                if milestone.deadline == 0
-                    || env.ledger().timestamp() <= milestone.deadline
-                {
+                if milestone.deadline == 0 || env.ledger().timestamp() <= milestone.deadline {
                     return Err(Error::InvalidMilestoneStatus);
                 }
             }
@@ -764,19 +879,31 @@ impl EscrowContract {
         }
 
         let transfer_amount = milestone.amount;
-        let mut balance: i128 = env.storage().instance().get(&DataKey::EscrowBalance).unwrap_or(0);
+        let mut balance: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::EscrowBalance)
+            .unwrap_or(0);
         if balance < transfer_amount {
             return Err(Error::InsufficientBalance);
         }
         balance -= transfer_amount;
-        env.storage().instance().set(&DataKey::EscrowBalance, &balance);
+        env.storage()
+            .instance()
+            .set(&DataKey::EscrowBalance, &balance);
         milestone.status = MilestoneStatus::Refunded;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
         env.storage()
             .instance()
             .remove(&DataKey::PendingDeadline(milestone_id));
 
-        let token_address: Address = env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)?;
+        let token_address: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &token_address);
         token_client.transfer(&env.current_contract_address(), &client, &transfer_amount);
 
@@ -795,9 +922,21 @@ impl EscrowContract {
     pub fn dispute(env: Env, milestone_id: u32, caller: Address) -> Result<(), Error> {
         caller.require_auth();
 
-        let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
-        let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
-        let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
+        let client: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)?;
+        let freelancer: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)?;
+        let arbiter: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Arbiter)
+            .ok_or(Error::NotInitialized)?;
 
         // Role-based access: only the escrow participants (client/freelancer) or the
         // authorized arbitrator may raise a dispute.
@@ -805,7 +944,11 @@ impl EscrowContract {
             return Err(Error::Unauthorized);
         }
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         // A dispute can only be raised after the milestone has been funded and
         // submitted (Submitted/Approved) - it must not bypass the normal lifecycle.
@@ -845,7 +988,9 @@ impl EscrowContract {
         env.storage()
             .instance()
             .remove(&DataKey::PendingDeadline(milestone_id));
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
 
         DisputeRaised {
             contract_id: env.current_contract_address(),
@@ -857,41 +1002,76 @@ impl EscrowContract {
         Ok(())
     }
 
-    pub fn resolve_dispute(env: Env, milestone_id: u32, release_to_freelancer: bool) -> Result<(), Error> {
-        let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
+    pub fn resolve_dispute(
+        env: Env,
+        milestone_id: u32,
+        release_to_freelancer: bool,
+    ) -> Result<(), Error> {
+        let arbiter: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Arbiter)
+            .ok_or(Error::NotInitialized)?;
         arbiter.require_auth();
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         if milestone.status != MilestoneStatus::Disputed {
             return Err(Error::InvalidMilestoneStatus);
         }
 
         let transfer_amount = milestone.amount;
-        let mut balance: i128 = env.storage().instance().get(&DataKey::EscrowBalance).unwrap_or(0);
+        let mut balance: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::EscrowBalance)
+            .unwrap_or(0);
         if balance < transfer_amount {
             return Err(Error::InsufficientBalance);
         }
         balance -= transfer_amount;
-        env.storage().instance().set(&DataKey::EscrowBalance, &balance);
         env.storage()
             .instance()
-            .set(&DataKey::ResolvedToFreelancer(milestone_id), &release_to_freelancer);
+            .set(&DataKey::EscrowBalance, &balance);
+        env.storage().instance().set(
+            &DataKey::ResolvedToFreelancer(milestone_id),
+            &release_to_freelancer,
+        );
         milestone.status = MilestoneStatus::Resolved;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
         env.storage()
             .instance()
             .remove(&DataKey::PendingDeadline(milestone_id));
 
         let recipient: Address = if release_to_freelancer {
-            env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?
+            env.storage()
+                .instance()
+                .get(&DataKey::Freelancer)
+                .ok_or(Error::NotInitialized)?
         } else {
-            env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?
+            env.storage()
+                .instance()
+                .get(&DataKey::Client)
+                .ok_or(Error::NotInitialized)?
         };
 
-        let token_address: Address = env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)?;
+        let token_address: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
         let token_client = token::Client::new(&env, &token_address);
-        token_client.transfer(&env.current_contract_address(), &recipient, &transfer_amount);
+        token_client.transfer(
+            &env.current_contract_address(),
+            &recipient,
+            &transfer_amount,
+        );
 
         DisputeResolved {
             contract_id: env.current_contract_address(),
@@ -908,7 +1088,11 @@ impl EscrowContract {
 
     pub fn auto_expire(env: Env, caller: Address, milestone_id: u32) -> Result<(), Error> {
         caller.require_auth();
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
 
         if milestone.status == MilestoneStatus::Expired
             || milestone.status == MilestoneStatus::AutoExpired
@@ -925,13 +1109,25 @@ impl EscrowContract {
         caller: Address,
     ) -> Result<(), Error> {
         caller.require_auth();
-        let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
-        let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
+        let client: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)?;
+        let arbiter: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Arbiter)
+            .ok_or(Error::NotInitialized)?;
         if caller != client && caller != arbiter {
             return Err(Error::Unauthorized);
         }
 
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
         if milestone.deadline > 0
             && env.ledger().timestamp() > milestone.deadline
             && matches!(
@@ -964,7 +1160,9 @@ impl EscrowContract {
             .get(&DataKey::PendingDeadline(milestone_id));
         if new_deadline <= current_deadline
             || new_deadline <= env.ledger().timestamp()
-            || pending_deadline.map(|pending| new_deadline <= pending).unwrap_or(false)
+            || pending_deadline
+                .map(|pending| new_deadline <= pending)
+                .unwrap_or(false)
         {
             return Err(Error::InvalidDeadline);
         }
@@ -976,7 +1174,11 @@ impl EscrowContract {
     }
 
     pub fn approve_deadline_extension(env: Env, milestone_id: u32) -> Result<(), Error> {
-        let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
+        let arbiter: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Arbiter)
+            .ok_or(Error::NotInitialized)?;
         arbiter.require_auth();
 
         let new_deadline: u64 = env
@@ -984,7 +1186,11 @@ impl EscrowContract {
             .instance()
             .get(&DataKey::PendingDeadline(milestone_id))
             .ok_or(Error::ExtensionNotFound)?;
-        let mut milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let mut milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
         if milestone.deadline > 0
             && env.ledger().timestamp() > milestone.deadline
             && matches!(
@@ -1024,7 +1230,9 @@ impl EscrowContract {
             .instance()
             .remove(&DataKey::ExpiredFrom(milestone_id));
         milestone.deadline = new_deadline;
-        env.storage().instance().set(&DataKey::Milestone(milestone_id), &milestone);
+        env.storage()
+            .instance()
+            .set(&DataKey::Milestone(milestone_id), &milestone);
         env.storage()
             .instance()
             .remove(&DataKey::PendingDeadline(milestone_id));
@@ -1043,25 +1251,61 @@ impl EscrowContract {
     }
 
     pub fn is_milestone_expired(env: Env, milestone_id: u32) -> Result<bool, Error> {
-        let milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
         Ok(milestone.deadline > 0 && env.ledger().timestamp() > milestone.deadline)
     }
 
     pub fn get_milestone_deadline(env: Env, milestone_id: u32) -> Result<u64, Error> {
-        let milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
         Ok(milestone.deadline)
     }
 
     // --- State Getters ---
 
     pub fn get_escrow_state(env: Env) -> Result<EscrowState, Error> {
-        let client: Address = env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)?;
-        let freelancer: Address = env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)?;
-        let arbiter: Address = env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)?;
-        let token: Address = env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)?;
-        let funded: bool = env.storage().instance().get(&DataKey::IsFunded).unwrap_or(false);
-        let remaining_balance: i128 = env.storage().instance().get(&DataKey::EscrowBalance).unwrap_or(0);
-        let ids: Vec<u32> = env.storage().instance().get(&DataKey::MilestoneIds).ok_or(Error::NotInitialized)?;
+        let client: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)?;
+        let freelancer: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)?;
+        let arbiter: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Arbiter)
+            .ok_or(Error::NotInitialized)?;
+        let token: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)?;
+        let funded: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::IsFunded)
+            .unwrap_or(false);
+        let remaining_balance: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::EscrowBalance)
+            .unwrap_or(0);
+        let ids: Vec<u32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::MilestoneIds)
+            .ok_or(Error::NotInitialized)?;
 
         let mut allocated_amount = 0i128;
         let mut released_amount = 0i128;
@@ -1077,7 +1321,11 @@ impl EscrowContract {
 
         for i in 0..ids.len() {
             let id = ids.get(i).unwrap();
-            let milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(id)).ok_or(Error::MilestoneNotFound)?;
+            let milestone: Milestone = env
+                .storage()
+                .instance()
+                .get(&DataKey::Milestone(id))
+                .ok_or(Error::MilestoneNotFound)?;
             let state = build_milestone_state(&env, &milestone);
             allocated_amount += milestone.amount;
             released_amount += state.released_amount;
@@ -1137,43 +1385,67 @@ impl EscrowContract {
         if !env.storage().instance().has(&DataKey::Client) {
             return Err(Error::NotInitialized);
         }
-        let milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(milestone_id)).ok_or(Error::MilestoneNotFound)?;
+        let milestone: Milestone = env
+            .storage()
+            .instance()
+            .get(&DataKey::Milestone(milestone_id))
+            .ok_or(Error::MilestoneNotFound)?;
         Ok(build_milestone_state(&env, &milestone))
     }
 
     pub fn get_milestones(env: Env) -> Result<Vec<Milestone>, Error> {
-        let ids: Vec<u32> = env.storage().instance().get(&DataKey::MilestoneIds).ok_or(Error::NotInitialized)?;
+        let ids: Vec<u32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::MilestoneIds)
+            .ok_or(Error::NotInitialized)?;
         let mut milestones = Vec::new(&env);
         for i in 0..ids.len() {
             let id = ids.get(i).unwrap();
-            let milestone: Milestone = env.storage().instance().get(&DataKey::Milestone(id)).ok_or(Error::MilestoneNotFound)?;
+            let milestone: Milestone = env
+                .storage()
+                .instance()
+                .get(&DataKey::Milestone(id))
+                .ok_or(Error::MilestoneNotFound)?;
             milestones.push_back(milestone);
         }
         Ok(milestones)
     }
 
     pub fn get_client(env: Env) -> Result<Address, Error> {
-        env.storage().instance().get(&DataKey::Client).ok_or(Error::NotInitialized)
+        env.storage()
+            .instance()
+            .get(&DataKey::Client)
+            .ok_or(Error::NotInitialized)
     }
 
     pub fn get_freelancer(env: Env) -> Result<Address, Error> {
-        env.storage().instance().get(&DataKey::Freelancer).ok_or(Error::NotInitialized)
+        env.storage()
+            .instance()
+            .get(&DataKey::Freelancer)
+            .ok_or(Error::NotInitialized)
     }
 
     pub fn get_arbiter(env: Env) -> Result<Address, Error> {
-        env.storage().instance().get(&DataKey::Arbiter).ok_or(Error::NotInitialized)
+        env.storage()
+            .instance()
+            .get(&DataKey::Arbiter)
+            .ok_or(Error::NotInitialized)
     }
 
     pub fn get_token(env: Env) -> Result<Address, Error> {
-        env.storage().instance().get(&DataKey::Token).ok_or(Error::NotInitialized)
+        env.storage()
+            .instance()
+            .get(&DataKey::Token)
+            .ok_or(Error::NotInitialized)
     }
 
-    pub fn set_supported_token(
-        env: Env,
-        token: Address,
-        supported: bool,
-    ) -> Result<(), Error> {
-        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)?;
+    pub fn set_supported_token(env: Env, token: Address, supported: bool) -> Result<(), Error> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
         admin.require_auth();
 
         let key = DataKey::SupportedToken(token.clone());
@@ -1191,7 +1463,9 @@ impl EscrowContract {
                     .get(&DataKey::SupportedTokens)
                     .unwrap_or(Vec::new(&env));
                 supported_tokens.push_back(token.clone());
-                env.storage().instance().set(&DataKey::SupportedTokens, &supported_tokens);
+                env.storage()
+                    .instance()
+                    .set(&DataKey::SupportedTokens, &supported_tokens);
             }
         } else {
             env.storage().instance().remove(&key);
@@ -1208,7 +1482,9 @@ impl EscrowContract {
                         updated_tokens.push_back(current);
                     }
                 }
-                env.storage().instance().set(&DataKey::SupportedTokens, &updated_tokens);
+                env.storage()
+                    .instance()
+                    .set(&DataKey::SupportedTokens, &updated_tokens);
             }
         }
 
@@ -1238,18 +1514,28 @@ impl EscrowContract {
     }
 
     pub fn is_funded(env: Env) -> bool {
-        env.storage().instance().get(&DataKey::IsFunded).unwrap_or(false)
+        env.storage()
+            .instance()
+            .get(&DataKey::IsFunded)
+            .unwrap_or(false)
     }
 
     pub fn upgrade(env: Env, new_wasm_hash: soroban_sdk::BytesN<32>) -> Result<(), Error> {
-        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::NotInitialized)?;
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
         admin.require_auth();
         env.deployer().update_current_contract_wasm(new_wasm_hash);
         Ok(())
     }
 
     pub fn get_escrow_balance(env: Env) -> i128 {
-        env.storage().instance().get(&DataKey::EscrowBalance).unwrap_or(0)
+        env.storage()
+            .instance()
+            .get(&DataKey::EscrowBalance)
+            .unwrap_or(0)
     }
 
     pub fn version(env: Env) -> u32 {
@@ -1257,13 +1543,17 @@ impl EscrowContract {
     }
 
     pub fn has_client_approval(env: Env, milestone_id: u32) -> bool {
-        env.storage().instance().get::<DataKey, Milestone>(&DataKey::Milestone(milestone_id))
+        env.storage()
+            .instance()
+            .get::<DataKey, Milestone>(&DataKey::Milestone(milestone_id))
             .map(|m| m.client_approved)
             .unwrap_or(false)
     }
 
     pub fn has_freelancer_approval(env: Env, milestone_id: u32) -> bool {
-        env.storage().instance().get::<DataKey, Milestone>(&DataKey::Milestone(milestone_id))
+        env.storage()
+            .instance()
+            .get::<DataKey, Milestone>(&DataKey::Milestone(milestone_id))
             .map(|m| m.freelancer_approved)
             .unwrap_or(false)
     }
