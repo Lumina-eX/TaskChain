@@ -113,6 +113,13 @@ export interface SorobanEventPayload {
   recipient?: string
   support?: boolean
   releaseToFreelancer?: boolean
+  /** Dispute resolution outcome, as emitted by DisputeResolved events. */
+  outcome?: 'release_to_freelancer' | 'refund_to_client'
+  /** Who authorized the resolution: the escrow arbiter or governance. */
+  authorizationSource?: 'arbitrator' | 'governance'
+  resolver?: string
+  escrowId?: string | number
+  ledger?: number
 }
 
 export interface ContractSyncLog {

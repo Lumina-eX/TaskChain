@@ -168,6 +168,7 @@ export class SorobanEventListener {
       const support = this.extractBooleanField(data, 'support')
       const releaseToFreelancer = this.extractBooleanField(data, 'release_to_freelancer')
       const wasExpired = this.extractBooleanField(data, 'was_expired')
+      const resolution = this.extractResolutionFields(eventName, data)
 
       return {
         event: eventName as SorobanContractEvent,
@@ -185,6 +186,7 @@ export class SorobanEventListener {
         recipient,
         support,
         releaseToFreelancer,
+        ...resolution,
       }
     } catch (err) {
       console.error('[SorobanListener] Failed to parse event:', err)
@@ -205,6 +207,38 @@ export class SorobanEventListener {
     if (typeof topicPart !== 'string') return false
     return ['init', 'fund', 'submit', 'approve', 'confirm', 'release', 'refund', 'dispute', 'resolve', 'expire']
       .includes(topicPart.toLowerCase())
+  }
+
+  /**
+   * Resolution evidence carried by canonical DisputeResolved events:
+   * outcome, who resolved it, and the ledger it was resolved at. Missing or
+   * unrecognized values stay undefined so the mapper fails closed instead of
+   * guessing which side the arbitration favoured.
+   */
+  private extractResolutionFields(eventName: string, data: any[]): {
+    outcome?: 'release_to_freelancer' | 'refund_to_client'
+    authorizationSource?: 'arbitrator' | 'governance'
+    resolver?: string
+    escrowId?: string | number
+    ledger?: number
+  } {
+    if (eventName !== 'dispute_resolved') return {}
+    const value = data[0]
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+
+    const outcome = value.outcome
+    const authorizationSource = value.authorization_source ?? value.authorizationSource
+    const escrowId = value.escrow_id ?? value.escrowId
+
+    return {
+      ...(outcome === 'release_to_freelancer' || outcome === 'refund_to_client' ? { outcome } : {}),
+      ...(authorizationSource === 'arbitrator' || authorizationSource === 'governance'
+        ? { authorizationSource }
+        : {}),
+      resolver: this.extractString(value.resolver),
+      ...(typeof escrowId === 'string' || typeof escrowId === 'number' ? { escrowId } : {}),
+      ledger: this.extractNumber(value.ledger ?? value.ledger_sequence),
+    }
   }
 
   private extractMilestoneId(
