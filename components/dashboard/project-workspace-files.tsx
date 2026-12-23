@@ -1,932 +1,824 @@
-'use client';
+"use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from "react";
 import {
-  AlertTriangle,
-  CheckCircle2,
+  AlertCircle,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   Eye,
-  File as FileIcon,
   FileText,
+  Filter,
   History,
-  Image as ImageIcon,
-  Lock,
-  RefreshCw,
+  Loader2,
   Search,
-  Trash2,
-  Upload,
+  ShieldOff,
   X,
-} from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+} from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Skeleton } from "@/components/ui/skeleton";
+import type {
+  ContractFileVersion,
+  ContractFileWithMilestone,
+  FileVersionHistoryResponse,
+} from "@/lib/contract-files";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
 export interface ProjectWorkspaceFilesProps {
-  /** Contract id used to fetch the project's shared files. */
-  contractId: string;
-  /** Optional project id, passed through to the files API for scoping. */
-  projectId?: string;
-  /** Optional callback invoked after a successful download. */
-  onDownload?: (file: WorkspaceFile) => void;
-  /** Optional className for the outer container. */
+  /** UUID of the project (used to resolve the integer contract_id). */
+  projectId: string;
+  milestones?: { id: string; title: string; status: string }[];
   className?: string;
 }
 
-export interface WorkspaceFile {
-  id: string;
-  name: string;
-  mimeType: string;
-  size: number;
-  version: number;
-  isLatest?: boolean;
-  milestoneId?: string | null;
-  milestoneName?: string | null;
-  uploadedBy?: string | null;
-  uploaderWallet?: string | null;
-  uploadedAt?: string | null;
-  url?: string | null;
-  status?: 'active' | 'deleted' | 'unavailable' | string;
-  deletedAt?: string | null;
+interface FilesApiResponse {
+  files: ContractFileWithMilestone[];
+  pagination: {
+    limit: number;
+    offset: number;
+    total: number;
+    hasMore: boolean;
+  };
 }
 
-interface FileVersion {
-  id: string;
-  version: number;
-  name?: string;
-  mimeType?: string;
-  size?: number;
-  uploadedBy?: string | null;
-  uploaderWallet?: string | null;
-  uploadedAt?: string | null;
-  url?: string | null;
-  status?: 'active' | 'deleted' | 'unavailable' | string;
-  deletedAt?: string | null;
-  isLatest?: boolean;
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function getAuthHeaders(): Record<string, string> {
+  const token =
+    typeof window !== "undefined"
+      ? localStorage.getItem("tc_dev_access_token")
+      : null;
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-type LoadState = 'loading' | 'ready' | 'error' | 'forbidden';
-
-type ToastKind = 'success' | 'error' | 'info';
-
-interface ToastMessage {
-  id: number;
-  kind: ToastKind;
-  message: string;
-}
-
-const UNASSIGNED_KEY = '__unassigned__';
-const UNASSIGNED_LABEL = 'Unassigned / General';
-
-const PREVIEWABLE_MIME_PREFIXES = ['image/'];
-const PREVIEWABLE_MIME_TYPES = [
-  'application/pdf',
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-  'application/json',
-];
-
-function isPreviewable(mimeType?: string | null): boolean {
-  if (!mimeType) return false;
-  const normalized = mimeType.toLowerCase();
-  if (PREVIEWABLE_MIME_TYPES.includes(normalized)) return true;
-  return PREVIEWABLE_MIME_PREFIXES.some((prefix) => normalized.startsWith(prefix));
-}
-
-function formatBytes(bytes?: number | null): string {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return '—';
+function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  const rounded = value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
-  return `${rounded} ${units[unitIndex]}`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function formatDateTime(value?: string | null): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
+function formatDate(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
   });
 }
 
-function shortenWallet(wallet?: string | null): string {
-  if (!wallet) return '';
-  if (wallet.length <= 12) return wallet;
-  return `${wallet.slice(0, 6)}…${wallet.slice(-4)}`;
+function mimeLabel(mime: string): string {
+  const map: Record<string, string> = {
+    "application/pdf": "PDF",
+    "text/plain": "Text",
+    "image/png": "PNG",
+    "image/jpeg": "JPEG",
+    "image/gif": "GIF",
+    "image/webp": "WebP",
+    "application/zip": "ZIP",
+    "application/json": "JSON",
+  };
+  return map[mime] ?? mime.split("/")[1]?.toUpperCase() ?? mime;
 }
 
-function uploaderLabel(file: {
-  uploadedBy?: string | null;
-  uploaderWallet?: string | null;
-}): string {
-  if (file.uploadedBy) return file.uploadedBy;
-  if (file.uploaderWallet) return shortenWallet(file.uploaderWallet);
-  return 'Unknown uploader';
+const PREVIEWABLE_PREFIXES = ["image/", "application/pdf", "text/plain"];
+function isPreviewable(mime: string) {
+  return PREVIEWABLE_PREFIXES.some((p) => mime.startsWith(p));
 }
 
-function fileTypeLabel(mimeType?: string | null): string {
-  if (!mimeType) return 'Unknown type';
-  return mimeType;
+// ---------------------------------------------------------------------------
+// Sub-components
+// ---------------------------------------------------------------------------
+
+function FileSkeleton() {
+  return (
+    <div className="flex items-center gap-4 p-4 rounded-lg border border-border/40 bg-card/50">
+      <Skeleton className="h-8 w-8 rounded" />
+      <div className="flex-1 space-y-2">
+        <Skeleton className="h-4 w-48" />
+        <Skeleton className="h-3 w-32" />
+      </div>
+      <Skeleton className="h-6 w-16 rounded" />
+      <Skeleton className="h-8 w-24 rounded" />
+    </div>
+  );
 }
 
-function isUnavailable(file: { status?: string | null }): boolean {
-  return file.status === 'deleted' || file.status === 'unavailable';
+interface VersionHistoryDrawerProps {
+  fileId: number | null;
+  filename: string;
+  open: boolean;
+  onClose: () => void;
 }
 
-function fileIcon(mimeType?: string | null) {
-  if (!mimeType) return FileIcon;
-  const normalized = mimeType.toLowerCase();
-  if (normalized.startsWith('image/')) return ImageIcon;
-  if (
-    normalized.startsWith('text/') ||
-    normalized === 'application/pdf' ||
-    normalized === 'application/json'
-  ) {
-    return FileText;
-  }
-  return FileIcon;
-}
-
-async function parseErrorBody(res: Response): Promise<string> {
-  try {
-    const data = await res.json();
-    if (data && typeof data === 'object') {
-      const message =
-        (data as { error?: string; message?: string }).error ??
-        (data as { error?: string; message?: string }).message;
-      if (typeof message === 'string' && message.trim()) return message;
-    }
-  } catch {
-    // ignore parse failures
-  }
-  return res.statusText || `Request failed with status ${res.status}`;
-}
-
-export default function ProjectWorkspaceFiles({
-  contractId,
-  projectId,
-  onDownload,
-  className,
-}: ProjectWorkspaceFilesProps) {
-  const [files, setFiles] = useState<WorkspaceFile[]>([]);
-  const [loadState, setLoadState] = useState<LoadState>('loading');
-  const [errorMessage, setErrorMessage] = useState<string>('');
-  const [activeMilestone, setActiveMilestone] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-
-  const [previewFile, setPreviewFile] = useState<WorkspaceFile | null>(null);
-  const [historyFile, setHistoryFile] = useState<WorkspaceFile | null>(null);
-  const [versions, setVersions] = useState<FileVersion[]>([]);
-  const [versionsLoading, setVersionsLoading] = useState<boolean>(false);
-  const [versionsError, setVersionsError] = useState<string>('');
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
-
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const toastIdRef = useRef(0);
-
-  const pushToast = useCallback((kind: ToastKind, message: string) => {
-    const id = ++toastIdRef.current;
-    setToasts((prev) => [...prev, { id, kind, message }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4000);
-  }, []);
-
-  const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const fetchFiles = useCallback(async () => {
-    if (!contractId) {
-      setLoadState('error');
-      setErrorMessage('No contract selected.');
-      return;
-    }
-    setLoadState('loading');
-    setErrorMessage('');
-    try {
-      const params = new URLSearchParams({ contractId });
-      if (projectId) params.set('projectId', projectId);
-      const res = await fetch(`/api/files?${params.toString()}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        credentials: 'include',
-      });
-
-      if (res.status === 403) {
-        setFiles([]);
-        setLoadState('forbidden');
-        return;
-      }
-      if (!res.ok) {
-        const message = await parseErrorBody(res);
-        setErrorMessage(message);
-        setLoadState('error');
-        return;
-      }
-
-      const data = await res.json();
-      const rawList: unknown = Array.isArray(data)
-        ? data
-        : data && typeof data === 'object' && Array.isArray((data as { files?: unknown }).files)
-          ? (data as { files: unknown[] }).files
-          : [];
-
-      const normalized: WorkspaceFile[] = (rawList as Array<Record<string, unknown>>).map(
-        (item) => ({
-          id: String(item.id ?? item.fileId ?? ''),
-          name: String(item.name ?? item.fileName ?? 'Untitled file'),
-          mimeType: String(item.mimeType ?? item.type ?? 'application/octet-stream'),
-          size: typeof item.size === 'number' ? item.size : Number(item.size ?? 0) || 0,
-          version: typeof item.version === 'number' ? item.version : Number(item.version ?? 1) || 1,
-          isLatest: item.isLatest === undefined ? true : Boolean(item.isLatest),
-          milestoneId:
-            item.milestoneId === null || item.milestoneId === undefined
-              ? null
-              : String(item.milestoneId),
-          milestoneName:
-            item.milestoneName === null || item.milestoneName === undefined
-              ? null
-              : String(item.milestoneName),
-          uploadedBy:
-            item.uploadedBy === null || item.uploadedBy === undefined
-              ? null
-              : String(item.uploadedBy),
-          uploaderWallet:
-            item.uploaderWallet === null || item.uploaderWallet === undefined
-              ? null
-              : String(item.uploaderWallet),
-          uploadedAt:
-            item.uploadedAt === null || item.uploadedAt === undefined
-              ? null
-              : String(item.uploadedAt),
-          url: item.url === null || item.url === undefined ? null : String(item.url),
-          status: item.status === undefined ? 'active' : String(item.status),
-          deletedAt:
-            item.deletedAt === null || item.deletedAt === undefined
-              ? null
-              : String(item.deletedAt),
-        }),
-      );
-
-      setFiles(normalized);
-      setLoadState('ready');
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to load files.');
-      setLoadState('error');
-    }
-  }, [contractId, projectId]);
+function VersionHistoryDrawer({
+  fileId,
+  filename,
+  open,
+  onClose,
+}: VersionHistoryDrawerProps) {
+  const [loading, setLoading] = useState(false);
+  const [history, setHistory] = useState<FileVersionHistoryResponse | null>(
+    null
+  );
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void fetchFiles();
-  }, [fetchFiles]);
+    if (!open || fileId === null) return;
+    setLoading(true);
+    setError(null);
+    fetch(`/api/files/${fileId}?versions=true`, {
+      headers: getAuthHeaders(),
+      credentials: "include",
+    })
+      .then((r) => r.json())
+      .then((data: FileVersionHistoryResponse) => setHistory(data))
+      .catch(() => setError("Failed to load version history."))
+      .finally(() => setLoading(false));
+  }, [open, fileId]);
 
-  const milestoneGroups = useMemo(() => {
-    const map = new Map<string, { key: string; label: string; files: WorkspaceFile[] }>();
-    for (const file of files) {
-      const key = file.milestoneId ? String(file.milestoneId) : UNASSIGNED_KEY;
-      const label = file.milestoneId
-        ? file.milestoneName || `Milestone ${file.milestoneId}`
-        : UNASSIGNED_LABEL;
-      if (!map.has(key)) {
-        map.set(key, { key, label, files: [] });
-      }
-      map.get(key)!.files.push(file);
-    }
-    return Array.from(map.values()).sort((a, b) => {
-      if (a.key === UNASSIGNED_KEY) return 1;
-      if (b.key === UNASSIGNED_KEY) return -1;
-      return a.label.localeCompare(b.label);
-    });
-  }, [files]);
+  return (
+    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <History className="h-4 w-4" />
+            Version History
+          </DialogTitle>
+          <p className="text-sm text-muted-foreground truncate">{filename}</p>
+        </DialogHeader>
 
-  const filteredGroups = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return milestoneGroups
-      .filter((group) => activeMilestone === 'all' || group.key === activeMilestone)
-      .map((group) => ({
-        ...group,
-        files: group.files.filter((file) => {
-          if (!query) return true;
-          return (
-            file.name.toLowerCase().includes(query) ||
-            file.mimeType.toLowerCase().includes(query) ||
-            uploaderLabel(file).toLowerCase().includes(query)
-          );
-        }),
-      }))
-      .filter((group) => group.files.length > 0);
-  }, [milestoneGroups, activeMilestone, searchQuery]);
+        {loading && (
+          <div className="flex items-center justify-center py-8 text-muted-foreground gap-2">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Loading…
+          </div>
+        )}
 
-  const totalVisible = useMemo(
-    () => filteredGroups.reduce((sum, group) => sum + group.files.length, 0),
-    [filteredGroups],
+        {error && (
+          <div className="flex items-center gap-2 text-destructive text-sm py-4">
+            <AlertCircle className="h-4 w-4" />
+            {error}
+          </div>
+        )}
+
+        {!loading && !error && history && (
+          <ScrollArea className="max-h-[60vh]">
+            <div className="space-y-2 pr-2">
+              {history.versions.length === 0 && (
+                <p className="text-sm text-muted-foreground text-center py-6">
+                  No version history found.
+                </p>
+              )}
+              {history.versions.map((v: ContractFileVersion) => (
+                <div
+                  key={v.id}
+                  className={`flex items-start gap-3 p-3 rounded-lg border ${
+                    v.is_deleted
+                      ? "border-destructive/20 bg-destructive/5 opacity-70"
+                      : v.is_latest_version
+                      ? "border-secondary/40 bg-secondary/5"
+                      : "border-border/40 bg-card/50"
+                  }`}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-sm">
+                        v{v.version}
+                      </span>
+                      {v.is_latest_version && (
+                        <Badge className="text-[10px] bg-secondary/20 text-secondary border-secondary/30">
+                          Latest
+                        </Badge>
+                      )}
+                      {v.is_deleted && (
+                        <Badge
+                          variant="destructive"
+                          className="text-[10px] opacity-80"
+                        >
+                          Deleted
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {formatDate(v.created_at)}
+                    </p>
+                    {v.uploader_username && (
+                      <p className="text-xs text-muted-foreground">
+                        @{v.uploader_username}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-xs text-muted-foreground">
+                      {formatFileSize(v.file_size)}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {mimeLabel(v.mime_type)}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </ScrollArea>
+        )}
+      </DialogContent>
+    </Dialog>
   );
+}
 
-  const openPreview = useCallback((file: WorkspaceFile) => {
-    if (isUnavailable(file)) {
-      pushToast('error', 'This file is no longer available.');
-      return;
+interface PreviewModalProps {
+  fileId: number | null;
+  filename: string;
+  mime: string;
+  open: boolean;
+  onClose: () => void;
+}
+
+function PreviewModal({
+  fileId,
+  filename,
+  mime,
+  open,
+  onClose,
+}: PreviewModalProps) {
+  const previewable = isPreviewable(mime);
+  const previewUrl =
+    fileId !== null ? `/api/files/${fileId}?preview=true` : null;
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 truncate">
+            <Eye className="h-4 w-4 shrink-0" />
+            <span className="truncate">{filename}</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        {!previewable ? (
+          <div className="flex flex-col items-center justify-center py-12 text-center gap-3">
+            <FileText className="h-10 w-10 text-muted-foreground/40" />
+            <p className="font-semibold">Preview not available</p>
+            <p className="text-sm text-muted-foreground">
+              {mimeLabel(mime)} files cannot be previewed in the browser.
+            </p>
+          </div>
+        ) : (
+          <div className="flex-1 overflow-hidden rounded-md bg-muted/20 min-h-[300px]">
+            {mime.startsWith("image/") && previewUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={previewUrl}
+                alt={filename}
+                className="max-w-full max-h-[70vh] object-contain mx-auto block"
+              />
+            )}
+            {mime === "application/pdf" && previewUrl && (
+              <iframe
+                src={previewUrl}
+                title={filename}
+                className="w-full h-[70vh] border-0"
+              />
+            )}
+            {mime === "text/plain" && previewUrl && (
+              <iframe
+                src={previewUrl}
+                title={filename}
+                className="w-full h-[70vh] border-0 font-mono text-sm"
+              />
+            )}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface FileRowProps {
+  file: ContractFileWithMilestone;
+  onPreview: (file: ContractFileWithMilestone) => void;
+  onVersionHistory: (file: ContractFileWithMilestone) => void;
+}
+
+function FileRow({ file, onPreview, onVersionHistory }: FileRowProps) {
+  const [downloading, setDownloading] = useState(false);
+  const deleted = file.is_deleted;
+
+  async function handleDownload() {
+    setDownloading(true);
+    try {
+      const res = await fetch(`/api/files/${file.id}?download=true`, {
+        headers: getAuthHeaders(),
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.original_filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded "${file.original_filename}"`);
+    } catch (err) {
+      toast.error(
+        `Download failed: ${err instanceof Error ? err.message : "Unknown error"}`
+      );
+    } finally {
+      setDownloading(false);
     }
-    setPreviewFile(file);
-  }, [pushToast]);
+  }
 
-  const handleDownload = useCallback(
-    async (file: WorkspaceFile) => {
-      if (isUnavailable(file)) {
-        pushToast('error', 'This file is no longer available for download.');
+  return (
+    <div
+      className={`flex flex-col sm:flex-row sm:items-center gap-3 p-4 rounded-lg border transition-colors ${
+        deleted
+          ? "border-destructive/20 bg-destructive/5 opacity-70"
+          : "border-border/40 bg-card/50 hover:border-border/70"
+      }`}
+    >
+      {/* Icon + name */}
+      <div className="flex items-start gap-3 flex-1 min-w-0">
+        <FileText
+          className={`h-8 w-8 shrink-0 mt-0.5 ${
+            deleted ? "text-destructive/50" : "text-muted-foreground/60"
+          }`}
+        />
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`font-medium text-sm truncate ${
+                deleted ? "line-through text-muted-foreground" : ""
+              }`}
+            >
+              {file.original_filename}
+            </span>
+            {deleted && (
+              <Badge
+                variant="destructive"
+                className="text-[10px] shrink-0 opacity-80"
+              >
+                Unavailable
+              </Badge>
+            )}
+            <Badge variant="outline" className="text-[10px] shrink-0">
+              v{file.version}
+            </Badge>
+            {file.has_previous_versions && (
+              <Badge
+                variant="outline"
+                className="text-[10px] shrink-0 text-muted-foreground"
+              >
+                Has history
+              </Badge>
+            )}
+          </div>
+
+          {/* Metadata row */}
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1">
+            <span className="text-xs text-muted-foreground">
+              {mimeLabel(file.mime_type)} · {formatFileSize(file.file_size)}
+            </span>
+            {file.uploader_username && (
+              <span className="text-xs text-muted-foreground">
+                @{file.uploader_username}
+              </span>
+            )}
+            {file.uploader_wallet && !file.uploader_username && (
+              <span className="text-xs text-muted-foreground font-mono truncate max-w-[140px]">
+                {file.uploader_wallet}
+              </span>
+            )}
+            <span className="text-xs text-muted-foreground flex items-center gap-1">
+              <Clock className="h-3 w-3" />
+              {formatDate(file.created_at)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Actions */}
+      {!deleted && (
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <Button
+            variant="outline"
+            size="sm"
+            className="text-xs h-7 px-2"
+            onClick={() => onPreview(file)}
+          >
+            <Eye className="h-3 w-3 mr-1" />
+            Preview
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="text-xs h-7 px-2"
+            disabled={downloading}
+            onClick={handleDownload}
+          >
+            {downloading ? (
+              <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+            ) : (
+              <Download className="h-3 w-3 mr-1" />
+            )}
+            Download
+          </Button>
+          {file.has_previous_versions && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-xs h-7 px-2 text-muted-foreground"
+              onClick={() => onVersionHistory(file)}
+            >
+              <History className="h-3 w-3 mr-1" />
+              History
+            </Button>
+          )}
+        </div>
+      )}
+      {deleted && (
+        <div className="shrink-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-xs h-7 px-2 text-muted-foreground"
+            onClick={() => onVersionHistory(file)}
+          >
+            <History className="h-3 w-3 mr-1" />
+            History
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Main component
+// ---------------------------------------------------------------------------
+
+export function ProjectWorkspaceFiles({
+  projectId,
+  milestones = [],
+  className = "",
+}: ProjectWorkspaceFilesProps) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [permissionDenied, setPermissionDenied] = useState(false);
+  const [files, setFiles] = useState<ContractFileWithMilestone[]>([]);
+  const [contractId, setContractId] = useState<number | null>(null);
+
+  // Filter state
+  const [search, setSearch] = useState("");
+  const [selectedMilestone, setSelectedMilestone] = useState<string>("all");
+  const [showFilterPanel, setShowFilterPanel] = useState(false);
+
+  // Modal / drawer state
+  const [previewFile, setPreviewFile] =
+    useState<ContractFileWithMilestone | null>(null);
+  const [versionFile, setVersionFile] =
+    useState<ContractFileWithMilestone | null>(null);
+
+  // Fetch files via the files list API (which accepts contractId)
+  const loadFiles = useCallback(async (cid: number) => {
+    try {
+      const res = await fetch(
+        `/api/files?contractId=${cid}&includeDeleted=true`,
+        { headers: getAuthHeaders(), credentials: "include" }
+      );
+
+      if (res.status === 403) {
+        setPermissionDenied(true);
         return;
       }
-      setDownloadingId(file.id);
-      try {
-        const params = new URLSearchParams({ contractId, fileId: file.id });
-        const res = await fetch(`/api/files/${encodeURIComponent(file.id)}/download?${params.toString()}`, {
-          method: 'GET',
-          credentials: 'include',
-        });
 
-        if (res.status === 403) {
-          pushToast('error', 'You do not have permission to download this file.');
-          return;
-        }
-        if (res.status === 410) {
-          setFiles((prev) =>
-            prev.map((f) => (f.id === file.id ? { ...f, status: 'unavailable' } : f)),
-          );
-          pushToast('error', 'This file is no longer available.');
-          return;
-        }
-        if (!res.ok) {
-          const message = await parseErrorBody(res);
-          pushToast('error', message || 'Download failed.');
-          return;
-        }
-
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = file.name || 'download';
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-        pushToast('success', `Downloaded ${file.name}`);
-        onDownload?.(file);
-      } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : 'Download failed.');
-      } finally {
-        setDownloadingId(null);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error ?? "Failed to load files.");
+        return;
       }
-    },
-    [contractId, onDownload, pushToast],
-  );
 
-  const openHistory = useCallback(
-    async (file: WorkspaceFile) => {
-      setHistoryFile(file);
-      setVersions([]);
-      setVersionsError('');
-      setVersionsLoading(true);
+      const data: FilesApiResponse = await res.json();
+      setFiles(data.files ?? []);
+    } catch {
+      setError("Failed to load project files.");
+    }
+  }, []);
+
+  // Resolve contract_id from project_id via the contracts API
+  useEffect(() => {
+    if (!projectId) return;
+    setLoading(true);
+    setError(null);
+    setPermissionDenied(false);
+
+    (async () => {
       try {
-        const params = new URLSearchParams({ contractId, fileId: file.id });
-        const res = await fetch(`/api/files/${encodeURIComponent(file.id)}/versions?${params.toString()}`, {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-          credentials: 'include',
+        // The projects API exposes milestones + project data; the contracts are
+        // linked by project_id. We ask the server to resolve this.
+        const res = await fetch(`/api/projects/${projectId}/contract-id`, {
+          headers: getAuthHeaders(),
+          credentials: "include",
         });
 
         if (res.status === 403) {
-          setVersionsError('You do not have permission to view this file’s history.');
+          setPermissionDenied(true);
           return;
         }
-        if (res.status === 410) {
-          setVersionsError('This file is no longer available.');
-          return;
-        }
+
         if (!res.ok) {
-          setVersionsError(await parseErrorBody(res));
+          // Fall back: try to get contract_id from the existing contracts API
+          const contractsRes = await fetch(
+            `/api/contracts?projectId=${projectId}`,
+            { headers: getAuthHeaders(), credentials: "include" }
+          );
+          if (contractsRes.ok) {
+            const cdata = await contractsRes.json();
+            const cid =
+              cdata.contract_id ?? cdata.id ?? cdata.contracts?.[0]?.id ?? null;
+            if (cid) {
+              setContractId(Number(cid));
+              await loadFiles(Number(cid));
+              return;
+            }
+          }
+          // Could not resolve — show empty state rather than error
+          setFiles([]);
           return;
         }
 
         const data = await res.json();
-        const rawList: unknown = Array.isArray(data)
-          ? data
-          : data && typeof data === 'object' && Array.isArray((data as { versions?: unknown }).versions)
-            ? (data as { versions: unknown[] }).versions
-            : [];
-
-        const normalized: FileVersion[] = (rawList as Array<Record<string, unknown>>).map(
-          (item) => ({
-            id: String(item.id ?? item.fileId ?? ''),
-            version: typeof item.version === 'number' ? item.version : Number(item.version ?? 1) || 1,
-            name: item.name === undefined ? undefined : String(item.name),
-            mimeType: item.mimeType === undefined ? undefined : String(item.mimeType),
-            size: typeof item.size === 'number' ? item.size : item.size === undefined ? undefined : Number(item.size) || 0,
-            uploadedBy:
-              item.uploadedBy === null || item.uploadedBy === undefined
-                ? null
-                : String(item.uploadedBy),
-            uploaderWallet:
-              item.uploaderWallet === null || item.uploaderWallet === undefined
-                ? null
-                : String(item.uploaderWallet),
-            uploadedAt:
-              item.uploadedAt === null || item.uploadedAt === undefined
-                ? null
-                : String(item.uploadedAt),
-            url: item.url === null || item.url === undefined ? null : String(item.url),
-            status: item.status === undefined ? 'active' : String(item.status),
-            deletedAt:
-              item.deletedAt === null || item.deletedAt === undefined
-                ? null
-                : String(item.deletedAt),
-            isLatest: item.isLatest === undefined ? undefined : Boolean(item.isLatest),
-          }),
-        );
-
-        normalized.sort((a, b) => b.version - a.version);
-        setVersions(normalized);
-      } catch (err) {
-        setVersionsError(err instanceof Error ? err.message : 'Failed to load version history.');
+        const cid = data.contract_id ?? data.id;
+        if (!cid) {
+          setFiles([]);
+          return;
+        }
+        setContractId(Number(cid));
+        await loadFiles(Number(cid));
+      } catch {
+        setError("Failed to load workspace files.");
       } finally {
-        setVersionsLoading(false);
+        setLoading(false);
       }
-    },
-    [contractId],
-  );
+    })();
+  }, [projectId, loadFiles]);
 
-  const latestVersionNumber = useMemo(() => {
-    if (versions.length === 0) return historyFile?.version ?? 0;
-    return Math.max(...versions.map((v) => v.version));
-  }, [versions, historyFile]);
+  // Filtered & searched file list
+  const filteredFiles = files.filter((f) => {
+    const matchSearch =
+      !search ||
+      f.original_filename.toLowerCase().includes(search.toLowerCase()) ||
+      (f.uploader_username ?? "")
+        .toLowerCase()
+        .includes(search.toLowerCase());
+    const matchMilestone =
+      selectedMilestone === "all" ||
+      (selectedMilestone === "unassigned"
+        ? f.milestone_id === null
+        : String(f.milestone_id) === selectedMilestone);
+    return matchSearch && matchMilestone;
+  });
 
-  const renderMetadata = (file: WorkspaceFile) => (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      <span className="inline-flex items-center gap-1">
-        <Upload className="h-3 w-3" aria-hidden="true" />
-        {uploaderLabel(file)}
-      </span>
-      <span className="inline-flex items-center gap-1">
-        <Clock className="h-3 w-3" aria-hidden="true" />
-        {formatDateTime(file.uploadedAt)}
-      </span>
-      <span>{formatBytes(file.size)}</span>
-      <span className="font-mono">{fileTypeLabel(file.mimeType)}</span>
-    </div>
-  );
-
-  const renderFileRow = (file: WorkspaceFile) => {
-    const Icon = fileIcon(file.mimeType);
-    const unavailable = isUnavailable(file);
-    const previewable = isPreviewable(file.mimeType);
-    const isDownloading = downloadingId === file.id;
-
-    return (
-      <div
-        key={file.id}
-        className={`flex flex-col gap-3 rounded-lg border p-3 transition-colors sm:flex-row sm:items-center sm:justify-between ${
-          unavailable ? 'border-dashed bg-muted/40 opacity-80' : 'bg-card hover:bg-muted/30'
-        }`}
-      >
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted">
-            {unavailable ? (
-              <Trash2 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            ) : (
-              <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`truncate text-sm font-medium ${
-                  unavailable ? 'line-through text-muted-foreground' : ''
-                }`}
-                title={file.name}
-              >
-                {file.name}
-              </span>
-              <Badge variant="secondary" className="shrink-0">
-                v{file.version}
-              </Badge>
-              {file.isLatest !== false && !unavailable && (
-                <Badge variant="default" className="shrink-0">
-                  Latest
-                </Badge>
-              )}
-              {unavailable && (
-                <Badge variant="destructive" className="shrink-0">
-                  {file.status === 'deleted' ? 'Deleted' : 'Unavailable'}
-                </Badge>
-              )}
-            </div>
-            <div className="mt-1">{renderMetadata(file)}</div>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => openPreview(file)}
-            disabled={unavailable}
-            aria-label={`Preview ${file.name}`}
-          >
-            <Eye className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            Preview
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void handleDownload(file)}
-            disabled={unavailable || isDownloading}
-            aria-label={`Download ${file.name}`}
-          >
-            <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            {isDownloading ? 'Downloading…' : 'Download'}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => void openHistory(file)}
-            aria-label={`Version history for ${file.name}`}
-          >
-            <History className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            Versions
-          </Button>
-        </div>
-      </div>
-    );
+  // Group by milestone
+  type Group = {
+    milestoneId: number | null;
+    title: string;
+    status: string | null;
+    sortOrder: number;
+    files: ContractFileWithMilestone[];
   };
 
-  const renderLoading = () => (
-    <div className="space-y-3" aria-busy="true" aria-live="polite">
-      {[0, 1, 2].map((i) => (
-        <div key={i} className="flex items-center justify-between rounded-lg border p-3">
-          <div className="flex items-center gap-3">
-            <div className="h-9 w-9 animate-pulse rounded-md bg-muted" />
-            <div className="space-y-2">
-              <div className="h-3.5 w-40 animate-pulse rounded bg-muted" />
-              <div className="h-3 w-64 animate-pulse rounded bg-muted" />
-            </div>
+  const groups: Group[] = [];
+  const seen = new Set<string>();
+
+  for (const f of filteredFiles) {
+    const key = f.milestone_id === null ? "null" : String(f.milestone_id);
+    if (!seen.has(key)) {
+      seen.add(key);
+      groups.push({
+        milestoneId: f.milestone_id,
+        title:
+          f.milestone_id === null
+            ? "Unassigned / General"
+            : (f.milestone_title ?? `Milestone ${f.milestone_id}`),
+        status: f.milestone_status,
+        sortOrder: f.milestone_sort_order ?? 999,
+        files: [],
+      });
+    }
+    const g = groups.find((g) => g.milestoneId === f.milestone_id)!;
+    g.files.push(f);
+  }
+  groups.sort((a, b) => a.sortOrder - b.sortOrder);
+
+  // Build milestone filter options from actual files
+  const milestoneOptions = Array.from(
+    new Map(
+      files
+        .filter((f) => f.milestone_id !== null)
+        .map((f) => [
+          String(f.milestone_id),
+          f.milestone_title ?? `Milestone ${f.milestone_id}`,
+        ])
+    ).entries()
+  );
+
+  // --- Render states ---
+
+  if (loading) {
+    return (
+      <div className={`space-y-3 ${className}`}>
+        {[1, 2, 3].map((i) => (
+          <FileSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+
+  if (permissionDenied) {
+    return (
+      <div
+        className={`flex flex-col items-center justify-center py-16 gap-4 text-center ${className}`}
+      >
+        <ShieldOff className="h-10 w-10 text-destructive/60" />
+        <p className="font-semibold text-lg">Access Denied</p>
+        <p className="text-sm text-muted-foreground max-w-sm">
+          You are not authorized to view files for this project. Only contract
+          participants can access the workspace.
+        </p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div
+        className={`flex flex-col items-center justify-center py-16 gap-4 text-center ${className}`}
+      >
+        <AlertCircle className="h-10 w-10 text-destructive/60" />
+        <p className="font-semibold">Failed to load files</p>
+        <p className="text-sm text-muted-foreground">{error}</p>
+        {contractId && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setError(null);
+              setLoading(true);
+              loadFiles(contractId).finally(() => setLoading(false));
+            }}
+          >
+            Retry
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={`space-y-6 ${className}`}>
+      {/* Toolbar */}
+      <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+          <Input
+            placeholder="Search files or uploader…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {search && (
+            <button
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              onClick={() => setSearch("")}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setShowFilterPanel((v) => !v)}
+          className="shrink-0 gap-1.5"
+        >
+          <Filter className="h-3.5 w-3.5" />
+          Filter
+          {showFilterPanel ? (
+            <ChevronUp className="h-3 w-3" />
+          ) : (
+            <ChevronDown className="h-3 w-3" />
+          )}
+        </Button>
+      </div>
+
+      {/* Filter panel */}
+      {showFilterPanel && (
+        <Card className="p-4 bg-card/50 border-border/40">
+          <div className="flex flex-wrap gap-2 items-center">
+            <span className="text-xs text-muted-foreground font-medium uppercase tracking-wider">
+              Milestone:
+            </span>
+            {[
+              { key: "all", label: "All" },
+              { key: "unassigned", label: "Unassigned" },
+              ...milestoneOptions.map(([key, label]) => ({ key, label })),
+            ].map(({ key, label }) => (
+              <button
+                key={key}
+                onClick={() => setSelectedMilestone(key)}
+                className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${
+                  selectedMilestone === key
+                    ? "bg-secondary/20 border-secondary/40 text-secondary"
+                    : "border-border/40 text-muted-foreground hover:border-border/70"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <div className="hidden gap-2 sm:flex">
-            <div className="h-8 w-20 animate-pulse rounded bg-muted" />
-            <div className="h-8 w-24 animate-pulse rounded bg-muted" />
+        </Card>
+      )}
+
+      {/* Empty state */}
+      {filteredFiles.length === 0 && (
+        <div className="flex flex-col items-center justify-center py-16 gap-4 text-center">
+          <FileText className="h-10 w-10 text-muted-foreground/40" />
+          <p className="font-semibold">
+            {files.length === 0 ? "No files yet" : "No files match your search"}
+          </p>
+          <p className="text-sm text-muted-foreground max-w-sm">
+            {files.length === 0
+              ? "Files uploaded to this project's contract will appear here, organized by milestone."
+              : "Try adjusting your search or filter."}
+          </p>
+        </div>
+      )}
+
+      {/* File groups */}
+      {groups.map((group) => (
+        <div key={group.milestoneId ?? "unassigned"} className="space-y-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold">{group.title}</h3>
+            {group.status && (
+              <Badge variant="outline" className="text-[10px] capitalize">
+                {group.status.replace("_", " ")}
+              </Badge>
+            )}
+            <span className="text-xs text-muted-foreground">
+              ({group.files.length} file
+              {group.files.length !== 1 ? "s" : ""})
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {group.files.map((file) => (
+              <FileRow
+                key={file.id}
+                file={file}
+                onPreview={setPreviewFile}
+                onVersionHistory={setVersionFile}
+              />
+            ))}
           </div>
         </div>
       ))}
+
+      {/* Modals */}
+      <PreviewModal
+        open={previewFile !== null}
+        fileId={previewFile?.id ?? null}
+        filename={previewFile?.original_filename ?? ""}
+        mime={previewFile?.mime_type ?? ""}
+        onClose={() => setPreviewFile(null)}
+      />
+
+      <VersionHistoryDrawer
+        open={versionFile !== null}
+        fileId={versionFile?.id ?? null}
+        filename={versionFile?.original_filename ?? ""}
+        onClose={() => setVersionFile(null)}
+      />
     </div>
   );
-
-  const renderForbidden = () => (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed p-10 text-center">
-      <Lock className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
-      <div>
-        <p className="text-sm font-medium">Access restricted</p>
-        <p className="mt-1 text-sm text-muted-foreground">
-          You do not have permission to view files for this project. Only authorized contract
-          participants can access shared files.
-        </p>
-      </div>
-    </div>
-  );
-
-  const renderError = () => (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-10 text-center">
-      <AlertTriangle className="h-8 w-8 text-destructive" aria-hidden="true" />
-      <div>
-        <p className="text-sm font-medium">Unable to load files</p>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {errorMessage || 'Something went wrong while fetching the project files.'}
-        </p>
-      </div>
-      <Button type="button" variant="outline" size="sm" onClick={() => void fetchFiles()}>
-        <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-        Try again
-      </Button>
-    </div>
-  );
-
-  const renderEmpty = () => (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed p-10 text-center">
-      <FileIcon className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
-      <div>
-        <p className="text-sm font-medium">
-          {files.length === 0 ? 'No files yet' : 'No matching files'}
-        </p>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {files.length === 0
-            ? 'Shared documents and deliverables will appear here once they are uploaded.'
-            : 'Try adjusting your search or milestone filter.'}
-        </p>
-      </div>
-      {files.length > 0 && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            setSearchQuery('');
-            setActiveMilestone('all');
-          }}
-        >
-          Clear filters
-        </Button>
-      )}
-    </div>
-  );
-
-  const renderPreviewModal = () => {
-    if (!previewFile) return null;
-    const previewable = isPreviewable(previewFile.mimeType);
-    const src = previewFile.url || '';
-    const isImage = previewFile.mimeType.toLowerCase().startsWith('image/');
-
-    return (
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Preview of ${previewFile.name}`}
-        onClick={() => setPreviewFile(null)}
-      >
-        <div
-          className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg bg-background shadow-xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center justify-between border-b px-4 py-3">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium">{previewFile.name}</p>
-              <p className="text-xs text-muted-foreground">
-                {formatBytes(previewFile.size)} · {fileTypeLabel(previewFile.mimeType)} · v
-                {previewFile.version}
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={() => setPreviewFile(null)}
-              aria-label="Close preview"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </div>
-          <div className="flex-1 overflow-auto bg-muted/30 p-4">
-            {!previewable ? (
-              <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                <FileIcon className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
-                <p className="text-sm font-medium">Preview not supported</p>
-                <p className="text-sm text-muted-foreground">
-                  {fileTypeLabel(previewFile.mimeType)} files cannot be previewed in the browser.
-                  Download the file to view it.
-                </p>
-              </div>
-            ) : !src ? (
-              <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                <AlertTriangle className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
-                <p className="text-sm text-muted-foreground">
-                  Preview is unavailable for this file. Try downloading it instead.
-                </p>
-              </div>
-            ) : isImage ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={src}
-                alt={previewFile.name}
-                className="mx-auto max-h-[70vh] max-w-full rounded object-contain"
-              />
-            ) : (
-              <iframe
-                src={src}
-                title={previewFile.name}
-                className="h-[70vh] w-full rounded border bg-background"
-              />
-            )}
-          </div>
-          <div className="flex items-center justify-end gap-2 border-t px-4 py-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void handleDownload(previewFile)}
-              disabled={downloadingId === previewFile.id}
-            >
-              <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-              {downloadingId === previewFile.id ? 'Downloading…' : 'Download'}
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  const renderHistoryDrawer = () => {
-    if (!historyFile) return null;
-    return (
-      <div
-        className="fixed inset-0 z-50 flex justify-end bg-black/60"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Version history for ${historyFile.name}`}
-        onClick={() => setHistoryFile(null)}
-      >
-        <div
-          className="flex h-full w-full max-w-md flex-col overflow-hidden bg-background shadow-xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center justify-between border-b px-4 py-3">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium">Version history</p>
-              <p className="truncate text-xs text-muted-foreground">{historyFile.name}</p>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={() => setHistoryFile(null)}
-              aria-label="Close version history"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </div>
-
-          <div className="flex-1 overflow-auto p-4">
-            {versionsLoading ? (
-              <div className="space-y-3" aria-busy="true">
-                {[0, 1, 2].map((i) => (
-                  <div key={i} className="space-y-2 rounded-lg border p-3">
-                    <div className="h-3.5 w-24 animate-pulse rounded bg-muted" />
-                    <div className="h-3 w-48 animate-pulse rounded bg-muted" />
-                  </div>
-                ))}
-              </div>
-            ) : versionsError ? (
-              <div className="flex flex-col items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-6 text-center">
-                <AlertTriangle className="h-6 w-6 text-destructive" aria-hidden="true" />
-                <p className="text-sm text-muted-foreground">{versionsError}</p>
-              </div>
-            ) : versions.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-6 text-center">
-                <History className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
-                <p className="text-sm text-muted-foreground">
-                  No version history is available for this file.
-                </p>
-              </div>
-            ) : (
-              <ol className="space-y-3">
-                {versions.map((version) => {
-                  const isLatest = version.version === latestVersionNumber;
-                  const unavailable = isUnavailable(version);
-                  return (
-                    <li
-                      key={`${version.id}-${version.version}`}
-                      className={`rounded-lg border p-3 ${
-                        unavailable ? 'border-dashed bg-muted/40 opacity-80' : 'bg-card'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium">v{version.version}</span>
-                          {isLatest ? (
-                            <Badge variant="default">Latest</Badge>
-                          ) : (
-                            <Badge variant="outline">Historical</Badge>
-                          )}
-                          {unavailable && (
-                            <Badge variant="destructive">
-                              {version.status === 'deleted' ? 'Deleted' : 'Unavailable'}
-                            </Badge>
-                          )}
-                        </div>
-                        {!unavailable && version.url && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            asChild
-                          >
-                            <a
-                              href={version.url}
-                              download={version.name || historyFile.name}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                              Download
-                            </a>
-                          </Button>
-                        )}
-                      </div>
-                      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                        <span className="inline-flex items-center gap-1">
-                          <Upload className="h-3 w-3" aria-hidden="true" />
-                          {uploaderLabel(version)}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="h-3 w-3" aria-hidden="true" />
-                          {formatDateTime(version.uploadedAt)}
-                        </span>
-                        {version.size !== undefined && <span>{formatBytes(version.size)}</span>}
-                        {version.mimeType && (
-                          <span className="font-mono">{fileTypeLabel(version.mimeType)}</span>
-                        )}
-                      </div>
-                      {unavailable && version.deletedAt && (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Removed {formatDateTime(version.deletedAt)}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  return (
-    <div className={className}>
-      <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              Shared Files
-            </CardTitle>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Project documents, deliverables, and milestone resources.
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void fetchFiles()}
-            disabled={loadState === 'loading'}
-          >
-            <RefreshCw
-              className={`mr-1.5 h-3.5 w-3.5 ${loadState === 'loading' ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            Refresh
-          </Button>
-        </CardHeader>
-
-        <CardContent className="space-y-4">
-          {loadState === 'ready' && files.length > 0 && (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="relative w-full sm:max-w-xs">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search files…"
-                  aria-label="Search files"
-                  className="h-9 w-full rounded-md border bg-background pl-8 pr-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              </div>
-              <Tabs
-                value={activeMilestone}
-                onValueChange={setActiveMilestone}
-                className="w-full sm:w-auto"
-              >
-                <TabsList className="flex w-full flex-wrap justify-start gap-1 sm:w-auto">
-                  <TabsTrigger value="all">All</TabsTrigger>
-                  {milestoneGroups.map((group) => (
-                    <TabsTrigger key={group.key} value={group.key}>
-                      {group.label}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-            </div>
-          )}
-
-          {loadState === 'loading' && renderLoading()}
+}

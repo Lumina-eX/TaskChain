@@ -9,11 +9,14 @@ import { randomUUID } from 'crypto'
 import {
   type ContractFile,
   type ContractFileListItem,
+  type ContractFileVersion,
+  type ContractFileWithMilestone,
   type ContractFileWithUploader,
   type DeleteFileParams,
   type FileAccessCheckResult,
   type FileDownload,
   type FileListResponse,
+  type FileVersionHistoryResponse,
   type MilestoneFileGroup,
   type UploadFileParams,
 } from './types'
@@ -564,6 +567,94 @@ export class ContractFileService {
         ${userAgent}
       )
     `
+  }
+
+  /**
+   * Resolve the integer contract_id for a given UUID project_id.
+   * Returns null when no contract is found.
+   */
+  async getContractIdForProject(projectId: string): Promise<number | null> {
+    const rows = await sql<{ id: number }>`
+      SELECT id FROM contracts WHERE project_id = ${projectId} LIMIT 1
+    `
+    return rows.length > 0 ? Number(rows[0].id) : null
+  }
+
+  /**
+   * List files for a contract grouped by milestone (LEFT JOIN on milestones).
+   * Supports optional milestoneId filter and includeDeleted flag.
+   */
+  async listFilesWithMilestone(
+    contractId: number,
+    params: {
+      milestoneId?: number
+      includeDeleted?: boolean
+      limit?: number
+      offset?: number
+    }
+  ): Promise<{ files: ContractFileWithMilestone[]; pagination: FileListResponse['pagination'] }> {
+    const limit = Math.min(params.limit ?? 50, 100)
+    const offset = params.offset ?? 0
+    const includeDeleted = params.includeDeleted ?? false
+
+    const milestoneCondition = params.milestoneId
+      ? sql`AND cf.milestone_id = ${params.milestoneId}`
+      : sql``
+
+    const deletedCondition = includeDeleted ? sql`` : sql`AND cf.is_deleted = FALSE`
+
+    const countRows = await sql`
+      SELECT COUNT(*)::int AS total
+      FROM contract_files cf
+      WHERE cf.contract_id = ${contractId}
+        ${deletedCondition}
+        ${milestoneCondition}
+        AND cf.is_latest_version = TRUE
+    `
+    const total = Number(countRows[0]?.total ?? 0)
+
+    const files = await sql<ContractFileWithMilestone>`
+      SELECT
+        cf.id,
+        cf.contract_id,
+        cf.milestone_id,
+        cf.uploaded_by,
+        cf.original_filename,
+        cf.mime_type,
+        cf.file_size,
+        cf.file_hash,
+        cf.version,
+        cf.is_latest_version,
+        cf.is_deleted,
+        cf.deleted_at,
+        cf.description,
+        cf.tags,
+        cf.created_at,
+        u.username        AS uploader_username,
+        u.wallet_address  AS uploader_wallet,
+        EXISTS(
+          SELECT 1 FROM contract_files cf2
+          WHERE cf2.parent_file_id = cf.id OR cf2.id = cf.parent_file_id
+        ) AS has_previous_versions,
+        m.title      AS milestone_title,
+        m.status     AS milestone_status,
+        m.sort_order AS milestone_sort_order
+      FROM contract_files cf
+      LEFT JOIN users u ON u.id = cf.uploaded_by
+      LEFT JOIN milestones m ON m.id = cf.milestone_id
+      WHERE cf.contract_id = ${contractId}
+        ${deletedCondition}
+        ${milestoneCondition}
+        AND cf.is_latest_version = TRUE
+      ORDER BY cf.created_at DESC, cf.id DESC
+      LIMIT ${limit}
+      OFFSET ${offset}
+    `
+
+    return {
+      files,
+      pagination: { limit, offset, total, hasMore: offset + files.length < total },
+    }
   }
 
   /**
