@@ -65,6 +65,7 @@ export class SorobanEscrowAdapter implements IEscrowBlockchainAdapter {
     freelancerAddress: string
     totalAmount: string
     currency: string
+    assetContractAddress: string
   }): Promise<{ contractAddress: string; txHash: string; networkPassphrase: string }> {
     try {
       /**
@@ -79,7 +80,7 @@ export class SorobanEscrowAdapter implements IEscrowBlockchainAdapter {
        *  7. Extract contract ID from transaction result meta XDR.
        *  8. Return { contractAddress: contractId, txHash, networkPassphrase }.
        */
-      const seed = `${params.clientAddress}:${params.freelancerAddress}:${params.totalAmount}`
+      const seed = `${params.clientAddress}:${params.freelancerAddress}:${params.totalAmount}:${params.assetContractAddress}`
       return {
         contractAddress: mockAddress(seed),
         txHash: mockTxHash(seed),
@@ -99,6 +100,7 @@ export class SorobanEscrowAdapter implements IEscrowBlockchainAdapter {
     txHash: string
     expectedAmount: string
     currency: string
+    assetContractAddress: string
   }): Promise<{ verified: boolean; onChainAmount: string }> {
     try {
       /**

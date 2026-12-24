@@ -12,6 +12,7 @@
  */
 
 import { sql } from '@/lib/db'
+import type { AvailabilityStatus } from '@/lib/freelancerAvailability'
 
 /** Fields that can be used as sort keys. Whitelisted to prevent SQL injection. */
 export const FREELANCER_SORTABLE_FIELDS = [
@@ -52,6 +53,7 @@ export interface FreelancerListing {
   walletAddress: string
   userType: string
   createdAt: string
+  availability: AvailabilityStatus
 }
 
 export interface ListFreelancersParams {
@@ -61,6 +63,8 @@ export interface ListFreelancersParams {
   skills: string[]
   /** Minimum rating in the inclusive range [1, 5]. Null = no filter. */
   minRating: number | null
+  /** Optional availability status filter. */
+  availability?: AvailabilityStatus | null
   /** 1-based page number. */
   page: number
   /** Items per page (1..FREELANCER_MAX_LIMIT). */
@@ -108,6 +112,7 @@ interface UserRow {
   rating: number | string | null
   total_jobs_completed: number | null
   created_at: Date | string
+  availability: AvailabilityStatus | null
 }
 
 interface UserRowWithCount extends UserRow {
@@ -161,6 +166,10 @@ export function mapUserRowToListing(row: UserRow): FreelancerListing {
     walletAddress: row.wallet_address,
     userType: row.user_type,
     createdAt,
+    availability:
+      row.availability === 'busy' || row.availability === 'unavailable'
+        ? row.availability
+        : 'available',
   }
 }
 
@@ -196,6 +205,7 @@ function buildWhereFragment(
     : null
   const skillArray = params.skills.length > 0 ? params.skills : []
   const ratingFloor = params.minRating ?? 0
+  const availability = params.availability
 
   return sql`
     u.user_type IN ('freelancer', 'both')
@@ -216,6 +226,10 @@ function buildWhereFragment(
     AND (
       ${ratingFloor}::int = 0
       OR COALESCE(u.rating, 0) >= ${ratingFloor}
+    )
+    AND (
+      ${availability}::text IS NULL
+      OR COALESCE(fa.status, 'available') = ${availability}
     )
   `
 }
@@ -277,8 +291,10 @@ export async function listFreelancers(
       u.rating,
       u.total_jobs_completed,
       u.created_at,
+      COALESCE(fa.status, 'available') AS availability,
       COUNT(*) OVER() AS total_count
     FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
     WHERE ${where}
     ORDER BY ${orderBy}
     LIMIT ${params.limit}
@@ -305,7 +321,10 @@ export async function listFreelancers(
 async function countFreelancers(params: ListFreelancersParams): Promise<number> {
   const where = buildWhereFragment(params)
   const rows = (await sql`
-    SELECT COUNT(*) AS count FROM users u WHERE ${where}
+    SELECT COUNT(*) AS count
+    FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
+    WHERE ${where}
   `) as Array<{ count: string | number }>
   const value = rows[0]?.count ?? 0
   return typeof value === 'number' ? value : parseInt(String(value), 10) || 0
@@ -340,8 +359,10 @@ export async function getFreelancerById(
       u.skills,
       u.rating,
       u.total_jobs_completed,
-      u.created_at
+      u.created_at,
+      COALESCE(fa.status, 'available') AS availability
     FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
     WHERE u.id = ${id} AND u.user_type IN ('freelancer', 'both')
     LIMIT 1
   `) as UserRow[]
@@ -367,9 +388,22 @@ function parseOptionalRating(value: string | null): number | null {
   ) {
     return parsed
   }
+
   throw new FreelancerDiscoveryError(
     'INVALID_MIN_RATING',
     `minRating must be an integer between ${FREELANCER_MIN_RATING} and ${FREELANCER_MAX_RATING}`,
+  )
+}
+
+function parseAvailability(value: string | null): AvailabilityStatus | null {
+  if (value === null || value === '') return null
+  const candidate = value.toLowerCase()
+  if (['available', 'busy', 'unavailable'].includes(candidate)) {
+    return candidate as AvailabilityStatus
+  }
+  throw new FreelancerDiscoveryError(
+    'INVALID_AVAILABILITY',
+    'availability must be one of: available, busy, unavailable',
   )
 }
 
@@ -446,12 +480,13 @@ export function parseDiscoveryParams(
   const minRating = parseOptionalRating(
     searchParams.get('minRating') ?? searchParams.get('rating'),
   )
+  const availability = parseAvailability(searchParams.get('availability'))
   const sort = parseSort(searchParams.get('sort'))
   const order = parseOrder(searchParams.get('order'))
   const limit = parseLimit(searchParams.get('limit'))
   const page = parsePage(searchParams.get('page'))
 
-  return { query, skills, minRating, sort, order, limit, page }
+  return { query, skills, minRating, availability, sort, order, limit, page }
 }
 
 /**

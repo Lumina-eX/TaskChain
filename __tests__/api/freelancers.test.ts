@@ -101,6 +101,7 @@ describe('parseDiscoveryParams', () => {
       query: '',
       skills: [],
       minRating: null,
+      availability: null,
       sort: 'rating',
       order: 'desc',
       limit: 6,
@@ -165,6 +166,22 @@ describe('parseDiscoveryParams', () => {
   it('trims the search query', () => {
     const params = parseDiscoveryParams(new URLSearchParams('q=%20%20hello%20%20'))
     expect(params.query).toBe('hello')
+  })
+
+  it('accepts supported availability filters', () => {
+    for (const availability of ['available', 'busy', 'unavailable']) {
+      expect(
+        parseDiscoveryParams(
+          new URLSearchParams(`availability=${availability}`),
+        ).availability,
+      ).toBe(availability)
+    }
+  })
+
+  it('rejects unsupported availability filters', () => {
+    expect(() =>
+      parseDiscoveryParams(new URLSearchParams('availability=offline')),
+    ).toThrowError(FreelancerDiscoveryError)
   })
 })
 
