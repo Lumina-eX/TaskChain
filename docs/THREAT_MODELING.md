@@ -133,7 +133,7 @@ This document identifies potential security threats to the TaskChain platform, a
 - **Mitigations**:
   - Professional smart contract audit
   - Use verified contract templates
-  - Implement emergency stop functionality
+  - Use the escrow's dedicated pause authority to halt lifecycle mutations without granting control over escrowed funds; see [the Soroban emergency pause runbook](./soroban-emergency-pause.md)
   - Multi-sig control for contract upgrades
   - Bug bounty program
   - Time-locked upgrades

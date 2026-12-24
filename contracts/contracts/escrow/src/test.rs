@@ -17,6 +17,7 @@ struct TestSetup {
     escrow_client: EscrowContractClient<'static>,
     token_address: Address,
     admin: Address,
+    pause_authority: Address,
     client: Address,
     freelancer: Address,
     arbiter: Address,
@@ -27,6 +28,7 @@ fn setup_test() -> TestSetup {
     env.mock_all_auths();
 
     let admin = Address::generate(&env);
+    let pause_authority = Address::generate(&env);
     let client = Address::generate(&env);
     let freelancer = Address::generate(&env);
     let arbiter = Address::generate(&env);
@@ -45,6 +47,7 @@ fn setup_test() -> TestSetup {
         escrow_client,
         token_address,
         admin,
+        pause_authority,
         client,
         freelancer,
         arbiter,
@@ -75,6 +78,7 @@ fn initialize_single_milestone_with_deadline(setup: &TestSetup, amount: i128, de
     let milestones = vec![&setup.env, milestone];
     setup.escrow_client.initialize(
         &setup.admin,
+        &setup.pause_authority,
         &setup.client,
         &setup.freelancer,
         &setup.arbiter,
@@ -89,6 +93,12 @@ fn fully_approve_single_milestone(setup: &TestSetup) {
     setup.escrow_client.submit_milestone(&1);
     setup.escrow_client.approve(&1);
     setup.escrow_client.freelancer_confirm(&1);
+}
+
+macro_rules! assert_paused {
+    ($call:expr) => {
+        assert!(matches!($call, Err(Ok(Error::Paused))))
+    };
 }
 
 #[test]
@@ -119,7 +129,7 @@ fn test_happy_path() {
     let milestones = vec![&env, milestone_1, milestone_2];
 
     // Initialize
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
 
     // Verify getters
     assert_eq!(escrow.get_client(), setup.client);
@@ -200,7 +210,7 @@ fn test_voluntary_refund() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
 
     // Freelancer triggers voluntary refund
@@ -227,6 +237,7 @@ fn test_permissionless_state_queries_track_funding_release_and_refund() {
     ];
     setup.escrow_client.initialize(
         &setup.admin,
+        &setup.pause_authority,
         &setup.client,
         &setup.freelancer,
         &setup.arbiter,
@@ -342,7 +353,7 @@ fn test_dispute_and_resolve_to_freelancer() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
     escrow.start_milestone(&1);
     escrow.submit_milestone(&1);
@@ -381,7 +392,7 @@ fn test_dispute_and_resolve_to_client() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
     escrow.start_milestone(&1);
     escrow.submit_milestone(&1);
@@ -418,9 +429,9 @@ fn test_double_initialization_fails() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     // Double initialize should trigger AlreadyInitialized error (error code 1)
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
 }
 
 #[test]
@@ -441,7 +452,7 @@ fn test_zero_amount_fails() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
 }
 
 #[test]
@@ -462,7 +473,7 @@ fn test_unauthorized_release_fails() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
     escrow.start_milestone(&1);
     escrow.submit_milestone(&1);
@@ -489,7 +500,7 @@ fn test_version() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
 
     assert_eq!(escrow.version(), 1);
 }
@@ -512,7 +523,7 @@ fn test_release_without_approval_fails() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
     escrow.start_milestone(&1);
     escrow.submit_milestone(&1);
@@ -538,7 +549,7 @@ fn test_double_client_approval_fails() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
     escrow.start_milestone(&1);
     escrow.submit_milestone(&1);
@@ -565,7 +576,7 @@ fn test_double_freelancer_confirmation_fails() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
     escrow.start_milestone(&1);
     escrow.submit_milestone(&1);
@@ -592,7 +603,7 @@ fn test_dispute_clears_approvals() {
     };
     let milestones = vec![&env, milestone];
 
-    escrow.initialize(&setup.admin, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
+    escrow.initialize(&setup.admin, &setup.pause_authority, &setup.client, &setup.freelancer, &setup.arbiter, &setup.token_address, &milestones);
     escrow.fund();
     escrow.start_milestone(&1);
     escrow.submit_milestone(&1);
@@ -1060,6 +1071,7 @@ fn test_simultaneously_expired_milestones_are_independently_refundable() {
     ];
     setup.escrow_client.initialize(
         &setup.admin,
+        &setup.pause_authority,
         &setup.client,
         &setup.freelancer,
         &setup.arbiter,
@@ -1097,6 +1109,7 @@ fn test_initialization_rejects_missing_deadline() {
     };
     setup.escrow_client.initialize(
         &setup.admin,
+        &setup.pause_authority,
         &setup.client,
         &setup.freelancer,
         &setup.arbiter,
@@ -1117,10 +1130,197 @@ fn test_duplicate_milestone_ids_are_rejected() {
 
     setup.escrow_client.initialize(
         &setup.admin,
+        &setup.pause_authority,
         &setup.client,
         &setup.freelancer,
         &setup.arbiter,
         &setup.token_address,
         &milestones,
     );
+}
+
+#[test]
+fn test_pause_authority_events_queries_and_idempotency() {
+    let setup = setup_test();
+    initialize_single_milestone(&setup, 150);
+    let stranger = Address::generate(&setup.env);
+    let event_count = setup
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&setup.contract_id)
+        .events()
+        .len();
+
+    assert!(matches!(
+        setup.escrow_client.try_pause(&stranger),
+        Err(Ok(Error::Unauthorized))
+    ));
+    assert!(matches!(
+        setup.escrow_client.try_pause(&setup.admin),
+        Err(Ok(Error::Unauthorized))
+    ));
+    assert!(!setup.escrow_client.is_paused());
+
+    setup.escrow_client.pause(&setup.pause_authority);
+    assert!(setup.escrow_client.is_paused());
+    assert_eq!(
+        setup
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&setup.contract_id)
+            .events()
+            .len(),
+        event_count + 1
+    );
+    setup.escrow_client.pause(&setup.pause_authority);
+    assert_eq!(
+        setup
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&setup.contract_id)
+            .events()
+            .len(),
+        event_count + 1
+    );
+
+    assert_eq!(setup.escrow_client.get_pause_authority(), setup.pause_authority);
+    assert_eq!(setup.escrow_client.get_milestone_state(&1).allocated_amount, 150);
+    assert_eq!(setup.escrow_client.get_escrow_state().allocated_amount, 150);
+
+    setup.escrow_client.unpause(&setup.pause_authority);
+    assert!(!setup.escrow_client.is_paused());
+    setup.escrow_client.unpause(&setup.pause_authority);
+    assert_eq!(
+        setup
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&setup.contract_id)
+            .events()
+            .len(),
+        event_count + 2
+    );
+}
+
+#[test]
+fn test_paused_state_blocks_every_escrow_mutation_without_moving_funds() {
+    let setup = setup_test();
+    initialize_single_milestone(&setup, 150);
+    let milestones = vec![&setup.env, milestone(&setup.env, 2, 50)];
+    let token_client = token::Client::new(&setup.env, &setup.token_address);
+    setup.escrow_client.pause(&setup.pause_authority);
+    let paused_event_count = setup
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&setup.contract_id)
+        .events()
+        .len();
+
+    assert_paused!(setup.escrow_client.try_initialize(
+        &setup.admin,
+        &setup.pause_authority,
+        &setup.client,
+        &setup.freelancer,
+        &setup.arbiter,
+        &setup.token_address,
+        &milestones
+    ));
+    assert_paused!(setup.escrow_client.try_fund());
+    assert_paused!(setup.escrow_client.try_start_milestone(&1));
+    assert_paused!(setup.escrow_client.try_submit_milestone(&1));
+    assert_paused!(setup.escrow_client.try_approve(&1));
+    assert_paused!(setup.escrow_client.try_freelancer_confirm(&1));
+    assert_paused!(setup.escrow_client.try_release(&1, &setup.client));
+    assert_paused!(setup.escrow_client.try_refund(&1, &setup.client));
+    assert_paused!(setup.escrow_client.try_dispute(&1, &setup.client));
+    assert_paused!(setup.escrow_client.try_resolve_dispute(&1, &true));
+    assert_paused!(setup.escrow_client.try_auto_expire(&setup.client, &1));
+    assert_paused!(setup.escrow_client.try_request_deadline_extension(
+        &1,
+        &20_000,
+        &setup.client
+    ));
+    assert_paused!(setup.escrow_client.try_approve_deadline_extension(&1));
+
+    assert_eq!(token_client.balance(&setup.client), 1000);
+    assert_eq!(token_client.balance(&setup.contract_id), 0);
+    assert_eq!(setup.escrow_client.get_escrow_balance(), 0);
+    assert_eq!(
+        setup.escrow_client.get_milestone_state(&1).status,
+        MilestoneStatus::Created
+    );
+    assert_eq!(
+        setup
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&setup.contract_id)
+            .events()
+            .len(),
+        paused_event_count
+    );
+
+    setup.escrow_client.unpause(&setup.pause_authority);
+    setup.escrow_client.fund();
+    assert_eq!(token_client.balance(&setup.client), 850);
+    assert_eq!(token_client.balance(&setup.contract_id), 150);
+    assert!(matches!(
+        setup
+            .escrow_client
+            .try_release(&1, &setup.pause_authority),
+        Err(Ok(Error::Unauthorized))
+    ));
+    assert!(matches!(
+        setup
+            .escrow_client
+            .try_refund(&1, &setup.pause_authority),
+        Err(Ok(Error::Unauthorized))
+    ));
+    assert!(matches!(
+        setup.escrow_client.try_release(&1, &setup.client),
+        Err(Ok(Error::InsufficientApprovals))
+    ));
+    assert_eq!(token_client.balance(&setup.contract_id), 150);
+}
+
+#[test]
+fn test_legacy_instances_default_unpaused_and_allow_pause_authority_migration() {
+    let setup = setup_test();
+    initialize_single_milestone(&setup, 150);
+
+    setup.env.as_contract(&setup.contract_id, || {
+        setup.env.storage().instance().remove(&DataKey::PauseAuthority);
+        setup.env.storage().instance().remove(&DataKey::Paused);
+    });
+
+    assert!(!setup.escrow_client.is_paused());
+    assert!(matches!(
+        setup.escrow_client.try_pause(&setup.pause_authority),
+        Err(Ok(Error::NotInitialized))
+    ));
+
+    setup
+        .escrow_client
+        .set_pause_authority(&setup.pause_authority);
+    setup.escrow_client.pause(&setup.pause_authority);
+    assert!(setup.escrow_client.is_paused());
+
+    let replacement_authority = Address::generate(&setup.env);
+    setup
+        .escrow_client
+        .set_pause_authority(&replacement_authority);
+    assert_eq!(
+        setup.escrow_client.get_pause_authority(),
+        replacement_authority
+    );
+    assert!(matches!(
+        setup.escrow_client.try_unpause(&setup.pause_authority),
+        Err(Ok(Error::Unauthorized))
+    ));
+    setup.escrow_client.unpause(&replacement_authority);
+    assert!(!setup.escrow_client.is_paused());
 }
