@@ -179,8 +179,8 @@ export const GET = withAuthCtx(
 
       // --- Version history mode ---
       if (wantVersions) {
-        const history = await contractFileService.listFileVersions(fileId)
-        return NextResponse.json(history)
+        const versions = await contractFileService.listFileVersions(fileId)
+        return NextResponse.json({ file_id: fileId, versions })
       }
 
       // For download/preview, refuse soft-deleted files with 410 Gone

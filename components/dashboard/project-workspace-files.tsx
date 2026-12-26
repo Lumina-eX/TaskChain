@@ -141,16 +141,31 @@ function VersionHistoryDrawer({
 
   useEffect(() => {
     if (!open || fileId === null) return;
-    setLoading(true);
-    setError(null);
-    fetch(`/api/files/${fileId}?versions=true`, {
-      headers: getAuthHeaders(),
-      credentials: "include",
-    })
-      .then((r) => r.json())
-      .then((data: FileVersionHistoryResponse) => setHistory(data))
-      .catch(() => setError("Failed to load version history."))
-      .finally(() => setLoading(false));
+
+    const controller = new AbortController();
+
+    async function fetchHistory() {
+      setLoading(true);
+      setError(null);
+      try {
+        const r = await fetch(`/api/files/${fileId}?versions=true`, {
+          headers: getAuthHeaders(),
+          credentials: "include",
+          signal: controller.signal,
+        });
+        const data: FileVersionHistoryResponse = await r.json();
+        setHistory(data);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        setError("Failed to load version history.");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    fetchHistory();
+
+    return () => controller.abort();
   }, [open, fileId]);
 
   return (
