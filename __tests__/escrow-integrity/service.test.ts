@@ -52,7 +52,21 @@ describe('compareEscrowSnapshot', () => {
       ledger: { ...ledger, releases: '0' },
       chain,
     })
-    expect(findings.map((finding) => finding.reasonCode)).toContain('missing_application_transaction')
+    const missing = findings.find((finding) => finding.reasonCode === 'missing_application_transaction')
+    expect(missing?.severity).toBe('high')
+    expect(findings).not.toContainEqual(expect.objectContaining({ reasonCode: 'balance_mismatch' }))
+  })
+
+  it('classifies a deposit amount disagreement as a critical balance mismatch', () => {
+    const findings = compareEscrowSnapshot({
+      contract,
+      milestones,
+      ledger: { ...ledger, deposits: '99' },
+      chain,
+    })
+    const mismatch = findings.find((finding) => finding.reasonCode === 'balance_mismatch')
+    expect(mismatch?.severity).toBe('critical')
+    expect(findings.map((finding) => finding.reasonCode)).not.toContain('missing_application_transaction')
   })
 
   it('detects an amount mismatch and an on-chain milestone missing from the application', () => {

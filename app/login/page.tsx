@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { signMessage } from '@stellar/freighter-api'
+import { signTransaction } from '@stellar/freighter-api'
 import { Button } from '@/components/ui/button'
 import {
   Wallet,
@@ -90,46 +90,44 @@ export default function LoginPage() {
     }
 
     try {
-      // 1. Fetch Nonce & Message
-      setStatusMessage('Requesting authentication message...')
-      const nonceRes = await fetch('/api/auth/nonce', {
+      // 1. Fetch the SEP-10 challenge transaction issued by the backend.
+      setStatusMessage('Requesting authentication challenge...')
+      const challengeRes = await fetch('/api/auth/sep10/challenge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ walletAddress: address }),
       })
-      const nonceData = await nonceRes.json()
-      if (!nonceRes.ok) {
-        throw new Error(nonceData?.error || 'Failed to generate authentication nonce.')
+      const challengeData = await challengeRes.json()
+      if (!challengeRes.ok) {
+        throw new Error(challengeData?.error || 'Failed to request an authentication challenge.')
       }
 
-      const { nonce, message } = nonceData
+      const { challengeTransaction, networkPassphrase } = challengeData
 
-      // 2. Request signature via Freighter signMessage
+      // 2. Ask Freighter to sign the challenge transaction (SEP-10).
       setStatusMessage('Approve signature request...')
-      const signResponse = await signMessage(message)
+      const signResponse = await signTransaction(challengeTransaction, {
+        networkPassphrase,
+        address,
+      })
 
-      let signature: string | undefined
-      if (typeof signResponse === 'string') {
-        signature = signResponse
-      } else if (signResponse && typeof signResponse === 'object') {
-        if (signResponse.error) {
-          throw new Error(
-            signResponse.error.message || signResponse.error || 'Message signing was rejected.'
-          )
-        }
-        signature = signResponse.signedMessage
+      if (signResponse.error) {
+        throw new Error(
+          signResponse.error.message || signResponse.error || 'Challenge signing was rejected.'
+        )
       }
 
-      if (!signature) {
-        throw new Error('Message signing was cancelled or failed.')
+      const signedChallengeXdr = signResponse.signedTxXdr
+      if (!signedChallengeXdr) {
+        throw new Error('Challenge signing was cancelled or failed.')
       }
 
-      // 3. Verify Signature & Nonce on Backend
-      setStatusMessage('Verifying signature...')
-      const verifyRes = await fetch('/api/auth/verify', {
+      // 3. Submit the signed challenge for SEP-10 verification.
+      setStatusMessage('Verifying challenge...')
+      const verifyRes = await fetch('/api/auth/sep10/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ walletAddress: address, nonce, signature, message }),
+        body: JSON.stringify({ walletAddress: address, signedChallengeXdr }),
       })
 
       const verifyData = await verifyRes.json()

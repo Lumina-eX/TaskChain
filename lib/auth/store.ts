@@ -63,6 +63,64 @@ export async function consumeNonce({
   return rows.length > 0
 }
 
+// ── SEP-10 challenges (issue #289) ────────────────────────────────────────────
+
+export async function saveSep10Challenge({
+  walletAddress,
+  challengeHash,
+  nonceHash,
+  serverAccount,
+  expiresAt,
+}: {
+  walletAddress: string
+  challengeHash: string
+  nonceHash: string
+  serverAccount: string
+  expiresAt: Date
+}): Promise<void> {
+  await sql`
+    INSERT INTO auth_sep10_challenges (
+      wallet_address,
+      challenge_hash,
+      nonce_hash,
+      server_account,
+      expires_at
+    )
+    VALUES (
+      ${walletAddress},
+      ${challengeHash},
+      ${nonceHash},
+      ${serverAccount},
+      ${expiresAt.toISOString()}
+    )
+  `
+}
+
+/**
+ * Atomically consumes an unconsumed, unexpired challenge. The UPDATE guard
+ * means concurrent verify calls for the same challenge flip exactly one row,
+ * so at most one application session can be created from a challenge.
+ */
+export async function consumeSep10Challenge({
+  walletAddress,
+  challengeHash,
+}: {
+  walletAddress: string
+  challengeHash: string
+}): Promise<boolean> {
+  const rows = await sql<{ id: number }[]>`
+    UPDATE auth_sep10_challenges
+    SET consumed_at = NOW()
+    WHERE wallet_address = ${walletAddress}
+      AND challenge_hash = ${challengeHash}
+      AND consumed_at IS NULL
+      AND expires_at > NOW()
+    RETURNING id
+  `
+
+  return rows.length > 0
+}
+
 export async function storeRefreshToken({
   walletAddress,
   jti,

@@ -1,0 +1,6 @@
+network = "testnet"
+network_passphrase = "Test SDF Network ; September 2015"
+rpc_url = "https://soroban-testnet.stellar.org"
+horizon_url = "https://horizon-testnet.stellar.org"
+deployer_source = "TASKCHAIN_TESTNET_DEPLOYER"
+approval = "not-required"

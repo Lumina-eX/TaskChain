@@ -91,12 +91,65 @@ describe('mapEventToAction', () => {
     expect(action.disputeInfo?.reason).toBe('Dispute raised on-chain')
   })
 
-  it('maps resolve to contract completed and milestone paid', () => {
-    const payload = makePayload({ event: 'resolve', milestoneId: 1 })
+  it('maps resolve to contract completed and milestone paid when released to the freelancer', () => {
+    const payload = makePayload({ event: 'resolve', milestoneId: 1, releaseToFreelancer: true })
     const action = mapEventToAction('resolve', payload)
     expect(action.kind).toBe('update_both')
     expect(action.contractUpdate?.contractStatus).toBe('completed')
     expect(action.milestoneUpdate?.status).toBe('paid')
+  })
+
+  it('maps dispute_resolved with an explicit release outcome and resolution metadata', () => {
+    const action = mapEventToAction('dispute_resolved', makePayload({
+      event: 'dispute_resolved',
+      milestoneId: 4,
+      outcome: 'release_to_freelancer',
+      authorizationSource: 'arbitrator',
+      resolver: 'GARBITER',
+      escrowId: 'escrow-9',
+      ledger: 4242,
+    }))
+    expect(action.kind).toBe('update_both')
+    expect(action.contractUpdate?.escrowStatus).toBe('fully_released')
+    expect(action.contractUpdate?.contractStatus).toBe('completed')
+    expect(action.contractUpdate?.activeDisputeId).toBeNull()
+    expect(action.milestoneUpdate?.status).toBe('paid')
+    expect(action.milestoneId).toBe(4)
+    expect(action.resolutionMetadata).toMatchObject({
+      outcome: 'release_to_freelancer',
+      authorizationSource: 'arbitrator',
+      resolverAddress: 'GARBITER',
+      escrowId: 'escrow-9',
+      ledger: 4242,
+    })
+  })
+
+  it('maps dispute_resolved refunded to the client as cancelled and refunded', () => {
+    const action = mapEventToAction('dispute_resolved', makePayload({
+      event: 'dispute_resolved',
+      milestoneId: 4,
+      outcome: 'refund_to_client',
+    }))
+    expect(action.kind).toBe('update_both')
+    expect(action.contractUpdate?.escrowStatus).toBe('refunded')
+    expect(action.contractUpdate?.contractStatus).toBe('cancelled')
+    expect(action.contractUpdate?.cancelledReason).toBe('Dispute resolved in client favor')
+    expect(action.milestoneUpdate?.status).toBe('refunded')
+    expect(action.milestoneUpdate?.rejectionReason).toBe('Dispute resolved in client favor')
+    expect(action.resolutionMetadata?.outcome).toBe('refund_to_client')
+    expect(action.resolutionMetadata?.authorizationSource).toBe('unknown')
+  })
+
+  it('fails closed on a dispute_resolved event without a usable outcome', () => {
+    const action = mapEventToAction('dispute_resolved', makePayload({
+      event: 'dispute_resolved',
+      milestoneId: 4,
+      outcome: 'split_between_parties' as SorobanEventPayload['outcome'],
+    }))
+    expect(action.kind).toBe('noop')
+    expect(action.contractUpdate).toBeNull()
+    expect(action.milestoneUpdate).toBeNull()
+    expect(action.resolutionMetadata).toBeNull()
   })
 
   it('maps expire to milestone auto_expired', () => {
