@@ -28,3 +28,8 @@ export {
   type CalendarMilestone,
   type MilestoneStatus,
 } from './contract-milestone-calendar'
+
+export {
+  ProjectWorkspaceFiles,
+  type ProjectWorkspaceFilesProps,
+} from './project-workspace-files'

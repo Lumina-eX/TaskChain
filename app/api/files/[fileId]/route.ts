@@ -135,7 +135,7 @@ export const DELETE = withAuthCtx(
   }
 )
 
-// GET /api/files/:fileId - Get file metadata
+// GET /api/files/:fileId - Get file metadata, versions, download, or preview
 export const GET = withAuthCtx(
   async (request: NextRequest, auth, context: RouteContext) => {
     try {
@@ -148,6 +148,11 @@ export const GET = withAuthCtx(
           { status: 400 }
         )
       }
+
+      const url = new URL(request.url)
+      const wantVersions = url.searchParams.get('versions') === 'true'
+      const wantDownload = url.searchParams.get('download') === 'true'
+      const wantPreview = url.searchParams.get('preview') === 'true'
 
       // Get file metadata
       const fileMetadata = await contractFileService.getFileById(fileId)
@@ -172,7 +177,106 @@ export const GET = withAuthCtx(
         )
       }
 
-      // Return file metadata (excluding sensitive fields)
+      // --- Version history mode ---
+      if (wantVersions) {
+        const versions = await contractFileService.listFileVersions(fileId)
+        return NextResponse.json({ file_id: fileId, versions })
+      }
+
+      // For download/preview, refuse soft-deleted files with 410 Gone
+      if ((wantDownload || wantPreview) && fileMetadata.is_deleted) {
+        return NextResponse.json(
+          { error: 'File has been deleted and is no longer available', code: 'GONE' },
+          { status: 410 }
+        )
+      }
+
+      // --- Download mode ---
+      if (wantDownload) {
+        const fileData = await contractFileService.getFileForDownload(fileId)
+        if (!fileData) {
+          return NextResponse.json(
+            { error: 'File not available for download', code: 'FILE_NOT_FOUND' },
+            { status: 404 }
+          )
+        }
+
+        // Log the download (best effort)
+        contractFileService
+          .logDownload(
+            fileId,
+            access.userId,
+            request.headers.get('x-forwarded-for') ?? request.headers.get('x-real-ip') ?? null,
+            request.headers.get('user-agent') ?? null
+          )
+          .catch((err: unknown) => console.error('[download] Failed to log download:', err))
+
+        return new Response(fileData.buffer, {
+          status: 200,
+          headers: {
+            'Content-Type': fileData.mime_type,
+            'Content-Disposition': `attachment; filename="${encodeURIComponent(fileData.filename)}"`,
+            'Content-Length': String(fileData.file_size),
+          },
+        })
+      }
+
+      // --- Preview mode ---
+      if (wantPreview) {
+        const PREVIEWABLE = ['image/', 'application/pdf', 'text/plain']
+        const isPreviewable = PREVIEWABLE.some((prefix) =>
+          fileMetadata.mime_type.startsWith(prefix)
+        )
+
+        if (!isPreviewable) {
+          return NextResponse.json(
+            {
+              error: 'Preview is not supported for this file type',
+              code: 'UNSUPPORTED_PREVIEW_TYPE',
+              mime_type: fileMetadata.mime_type,
+            },
+            { status: 415 }
+          )
+        }
+
+        const fileData = await contractFileService.getFileForDownload(fileId)
+        if (!fileData) {
+          return NextResponse.json(
+            { error: 'File not available', code: 'FILE_NOT_FOUND' },
+            { status: 404 }
+          )
+        }
+
+        return new Response(fileData.buffer, {
+          status: 200,
+          headers: {
+            'Content-Type': fileData.mime_type,
+            'Content-Disposition': `inline; filename="${encodeURIComponent(fileData.filename)}"`,
+            'Content-Length': String(fileData.file_size),
+          },
+        })
+      }
+
+      // --- Default: return metadata ---
+      // Surface soft-deleted files with their status (let the UI render "unavailable")
+      if (fileMetadata.is_deleted) {
+        return NextResponse.json(
+          {
+            error: 'File has been deleted',
+            code: 'GONE',
+            file: {
+              id: fileMetadata.id,
+              original_filename: fileMetadata.original_filename,
+              mime_type: fileMetadata.mime_type,
+              file_size: fileMetadata.file_size,
+              is_deleted: true,
+              deleted_at: fileMetadata.deleted_at,
+            },
+          },
+          { status: 410 }
+        )
+      }
+
       return NextResponse.json({
         id: fileMetadata.id,
         contract_id: fileMetadata.contract_id,
@@ -200,7 +304,7 @@ export const GET = withAuthCtx(
       console.error('[GET /api/files/:fileId]', error)
       return NextResponse.json(
         {
-          error: 'Failed to retrieve file metadata',
+          error: 'Failed to retrieve file',
           code: 'SERVER_ERROR',
           message: error instanceof Error ? error.message : 'Unknown error',
         },

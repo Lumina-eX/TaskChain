@@ -22,6 +22,33 @@ export interface ContractFile {
   updated_at: string
 }
 
+/** One entry in a file's version lineage (walking parent_file_id links). */
+export interface ContractFileVersion {
+  id: number
+  version: number
+  is_latest_version: boolean
+  is_deleted: boolean
+  deleted_at: string | null
+  created_at: string
+  uploader_username: string | null
+  uploader_wallet: string | null
+  file_size: number
+  mime_type: string
+  original_filename: string
+}
+
+/** ContractFileListItem augmented with milestone metadata. */
+export interface ContractFileWithMilestone extends ContractFileListItem {
+  milestone_title: string | null
+  milestone_status: string | null
+  milestone_sort_order: number | null
+}
+
+export interface FileVersionHistoryResponse {
+  file_id: number
+  versions: ContractFileVersion[]
+}
+
 export interface ContractFileWithUploader extends ContractFile {
   uploader_username: string | null
   uploader_wallet: string | null
@@ -38,6 +65,8 @@ export interface ContractFileListItem {
   file_hash: string
   version: number
   is_latest_version: boolean
+  is_deleted: boolean
+  deleted_at: string | null
   description: string | null
   tags: string[]
   created_at: string
@@ -84,4 +113,11 @@ export interface FileAccessCheckResult {
   userId: number
   userRole: string
   isParticipant: boolean
+}
+
+export interface MilestoneFileGroup {
+  milestone_id: number | null
+  milestone_title: string | null
+  milestone_status: string | null
+  files: ContractFileListItem[]
 }
