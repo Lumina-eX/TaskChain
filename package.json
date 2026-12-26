@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:deployment-infrastructure": "node --test scripts/deployment-infrastructure.test.cjs",
     "worker": "tsx scripts/worker.ts",
     "sync-worker": "tsx scripts/sync-worker.ts",
     "deadline-monitor": "tsx scripts/deadline-monitor.ts",

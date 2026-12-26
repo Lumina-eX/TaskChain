@@ -1,6 +1,6 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, contracterror, token, Address, Env, String,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env, String,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub enum DataKey {
     Token,
     DisputeCount,
     Dispute(u32),
-    Stake(Address, u32), // User's stake on a specific dispute
+    Stake(Address, u32),       // User's stake on a specific dispute
     VoteSupport(Address, u32), // User's vote choice (true = for, false = against)
 }
 
@@ -129,7 +129,7 @@ impl DisputeContract {
 
     pub fn create_dispute(
         env: Env,
-        caller:Address,
+        caller: Address,
         title: String,
         description: String,
         duration: u64,
@@ -156,9 +156,13 @@ impl DisputeContract {
         let token_client = token::Client::new(&env, &token_address);
         token_client.transfer(&caller, &env.current_contract_address(), &disputed_amount);
 
-        let dispute_id: u32 = env.storage().instance().get(&DataKey::DisputeCount).unwrap_or(0);
+        let dispute_id: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::DisputeCount)
+            .unwrap_or(0);
         let current_time = env.ledger().timestamp();
-        
+
         let dispute = Dispute {
             id: dispute_id,
             title,
@@ -172,8 +176,12 @@ impl DisputeContract {
             loser_address: loser_address.clone(),
         };
 
-        env.storage().instance().set(&DataKey::Dispute(dispute_id), &dispute);
-        env.storage().instance().set(&DataKey::DisputeCount, &(dispute_id + 1));
+        env.storage()
+            .instance()
+            .set(&DataKey::Dispute(dispute_id), &dispute);
+        env.storage()
+            .instance()
+            .set(&DataKey::DisputeCount, &(dispute_id + 1));
 
         DisputeCreated {
             contract_id: env.current_contract_address(),
@@ -226,12 +234,14 @@ impl DisputeContract {
             .instance()
             .get(&DataKey::Token)
             .ok_or(Error::NotInitialized)?;
-        
+
         let token_client = token::Client::new(&env, &token_address);
         token_client.transfer(&voter, &env.current_contract_address(), &amount);
 
         env.storage().instance().set(&stake_key, &amount);
-        env.storage().instance().set(&DataKey::VoteSupport(voter.clone(), dispute_id), &support);
+        env.storage()
+            .instance()
+            .set(&DataKey::VoteSupport(voter.clone(), dispute_id), &support);
 
         if support {
             dispute.votes_for += amount;
@@ -239,7 +249,9 @@ impl DisputeContract {
             dispute.votes_against += amount;
         }
 
-        env.storage().instance().set(&DataKey::Dispute(dispute_id), &dispute);
+        env.storage()
+            .instance()
+            .set(&DataKey::Dispute(dispute_id), &dispute);
 
         VoteCast {
             contract_id: env.current_contract_address(),
@@ -285,9 +297,15 @@ impl DisputeContract {
             dispute.loser_address.clone()
         };
         let token_client = token::Client::new(&env, &token_address);
-        token_client.transfer(&env.current_contract_address(), &recipient, &dispute.disputed_amount);
+        token_client.transfer(
+            &env.current_contract_address(),
+            &recipient,
+            &dispute.disputed_amount,
+        );
 
-        env.storage().instance().set(&DataKey::Dispute(dispute_id), &dispute);
+        env.storage()
+            .instance()
+            .set(&DataKey::Dispute(dispute_id), &dispute);
 
         DisputeResolved {
             contract_id: env.current_contract_address(),
@@ -328,7 +346,7 @@ impl DisputeContract {
             .instance()
             .get(&DataKey::Token)
             .ok_or(Error::NotInitialized)?;
-        
+
         let token_client = token::Client::new(&env, &token_address);
         token_client.transfer(&env.current_contract_address(), &voter, &amount);
 
@@ -348,11 +366,17 @@ impl DisputeContract {
 
     // Getters
     pub fn get_dispute(env: Env, dispute_id: u32) -> Result<Dispute, Error> {
-        env.storage().instance().get(&DataKey::Dispute(dispute_id)).ok_or(Error::DisputeNotFound)
+        env.storage()
+            .instance()
+            .get(&DataKey::Dispute(dispute_id))
+            .ok_or(Error::DisputeNotFound)
     }
 
     pub fn get_dispute_count(env: Env) -> u32 {
-        env.storage().instance().get(&DataKey::DisputeCount).unwrap_or(0)
+        env.storage()
+            .instance()
+            .get(&DataKey::DisputeCount)
+            .unwrap_or(0)
     }
 }
 

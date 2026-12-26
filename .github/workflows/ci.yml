@@ -49,7 +49,33 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+          targets: wasm32-unknown-unknown,wasm32v1-none
+          components: rustfmt,clippy
 
       - name: Run Soroban Contract Tests
         working-directory: contracts
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+
+      - name: Check Rust formatting
+        working-directory: contracts
+        run: cargo fmt --all -- --check
+
+      - name: Build escrow WASM and metadata
+        run: bash scripts/build-contract.sh
+
+      - name: Verify escrow artifact
+        run: bash scripts/verify-artifact.sh
+
+      - name: Test deployment infrastructure
+        run: node --test scripts/deployment-infrastructure.test.cjs
+
+      - name: Validate network configurations
+        run: |
+          node scripts/deployment-infrastructure.cjs validate-config testnet
+          node scripts/deployment-infrastructure.cjs validate-config mainnet
+
+      - name: Check for committed secrets
+        run: |
+          ! rg -n '(S[A-Z2-7]{55}|PRIVATE_KEY|SECRET_SEED)' config deployment-records contracts scripts .github/workflows

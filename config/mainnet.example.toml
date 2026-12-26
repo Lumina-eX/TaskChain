@@ -1,0 +1,6 @@
+network = "mainnet"
+network_passphrase = "Public Global Stellar Network ; September 2015"
+rpc_url = "https://soroban-mainnet.stellar.org"
+horizon_url = "https://horizon.stellar.org"
+deployer_source = "TASKCHAIN_MAINNET_DEPLOYER"
+approval = "REQUIRED"
