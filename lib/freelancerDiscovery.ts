@@ -6,13 +6,23 @@
  *   - GET /api/freelancers  (list with search, filter, sort, paginate)
  *   - GET /api/freelancers/[id]  (detail by id)
  *
- * The data source is the `users` table (filtered to freelancer-or-both roles).
+ * The data source is the `users` table (filtered to freelancer-or-both roles),
+ * LEFT JOINed with `freelancer_availability` so listings can expose each
+ * freelancer's public availability and support `?availability=` filtering
+ * without a second round-trip.
+ *
  * Performance-critical search ranking on the `skills` column is supported by
- * a GIN index added in `scripts/010-freelancer-discovery-indexes.sql`.
+ * a GIN index added in `scripts/010-freelancer-discovery-indexes.sql`;
+ * availability filtering is supported by the indexes in
+ * `scripts/012-freelancer-availability-indexes.sql`.
  */
 
 import { sql } from '@/lib/db'
-import type { AvailabilityStatus } from '@/lib/freelancerAvailability'
+import {
+  AvailabilityFilterSchema,
+  type AvailabilityFilter,
+  type AvailabilityStatus,
+} from '@/lib/validations'
 
 /** Fields that can be used as sort keys. Whitelisted to prevent SQL injection. */
 export const FREELANCER_SORTABLE_FIELDS = [
@@ -36,6 +46,25 @@ export const FREELANCER_DEFAULT_LIMIT = 6
 export const FREELANCER_MAX_LIMIT = 50
 export const FREELANCER_DEFAULT_PAGE = 1
 
+/**
+ * Public availability details attached to every discovery listing. These are
+ * exactly the approved public fields — nothing about the freelancer's private
+ * schedule beyond what they chose to advertise is included.
+ */
+export interface FreelancerAvailability {
+  status: AvailabilityStatus
+  weeklyHours: number
+  nextAvailableDate: string | null
+  timezone: string
+  maxConcurrentProjects: number
+}
+
+/** Documented defaults applied when no availability row exists yet. */
+export const DEFAULT_AVAILABILITY_STATUS: AvailabilityStatus = 'available'
+export const DEFAULT_WEEKLY_HOURS = 40
+export const DEFAULT_TIMEZONE = 'UTC'
+export const DEFAULT_MAX_CONCURRENT_PROJECTS = 3
+
 export interface FreelancerListing {
   id: number
   /** Display name. Matches the `name` field consumed by `app/freelancers/page.tsx`. */
@@ -53,7 +82,10 @@ export interface FreelancerListing {
   walletAddress: string
   userType: string
   createdAt: string
+  /** Availability status shorthand, kept for UI consumers. */
   availability: AvailabilityStatus
+  /** Full public availability payload (approved fields only). */
+  availabilityDetails: FreelancerAvailability
 }
 
 export interface ListFreelancersParams {
@@ -63,8 +95,8 @@ export interface ListFreelancersParams {
   skills: string[]
   /** Minimum rating in the inclusive range [1, 5]. Null = no filter. */
   minRating: number | null
-  /** Optional availability status filter. */
-  availability?: AvailabilityStatus | null
+  /** Availability status filter. Null = no filter. */
+  availability: AvailabilityFilter | null
   /** 1-based page number. */
   page: number
   /** Items per page (1..FREELANCER_MAX_LIMIT). */
@@ -112,7 +144,11 @@ interface UserRow {
   rating: number | string | null
   total_jobs_completed: number | null
   created_at: Date | string
-  availability: AvailabilityStatus | null
+  availability?: AvailabilityStatus | null
+  weekly_hours?: number | string | null
+  next_available_date?: Date | string | null
+  timezone?: string | null
+  max_concurrent_projects?: number | string | null
 }
 
 interface UserRowWithCount extends UserRow {
@@ -125,6 +161,59 @@ interface SkillRow {
 
 const DEFAULT_PROFILE_IMAGE = '/placeholder-user.jpg'
 const DEFAULT_TITLE = 'TaskChain Freelancer'
+
+const AVAILABILITY_STATUS_VALUES: readonly string[] = [
+  'available',
+  'busy',
+  'unavailable',
+]
+
+function normalizeAvailabilityStatus(
+  value: string | null | undefined,
+): AvailabilityStatus {
+  return AVAILABILITY_STATUS_VALUES.includes(value ?? '')
+    ? (value as AvailabilityStatus)
+    : DEFAULT_AVAILABILITY_STATUS
+}
+
+function normalizeNumeric(
+  value: number | string | null | undefined,
+  fallback: number,
+): number {
+  if (value === null || value === undefined) return fallback
+  const numeric = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(numeric) ? numeric : fallback
+}
+
+function normalizeNextAvailableDate(
+  value: Date | string | null | undefined,
+): string | null {
+  if (value === null || value === undefined) return null
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? null
+      : value.toISOString().slice(0, 10)
+  }
+  const match = String(value).trim().match(/^(\d{4}-\d{2}-\d{2})/)
+  return match ? match[1] : null
+}
+
+/** Maps the availability columns of a discovery row onto the public shape. */
+export function mapRowToAvailability(row: UserRow): FreelancerAvailability {
+  return {
+    status: normalizeAvailabilityStatus(row.availability),
+    weeklyHours: normalizeNumeric(row.weekly_hours, DEFAULT_WEEKLY_HOURS),
+    nextAvailableDate: normalizeNextAvailableDate(row.next_available_date),
+    timezone:
+      typeof row.timezone === 'string' && row.timezone.trim().length > 0
+        ? row.timezone
+        : DEFAULT_TIMEZONE,
+    maxConcurrentProjects: normalizeNumeric(
+      row.max_concurrent_projects,
+      DEFAULT_MAX_CONCURRENT_PROJECTS,
+    ),
+  }
+}
 
 /**
  * Convert a DB row to the API listing shape. Fields the DB doesn't store
@@ -152,6 +241,8 @@ export function mapUserRowToListing(row: UserRow): FreelancerListing {
       ? row.created_at.toISOString()
       : row.created_at
 
+  const availability = mapRowToAvailability(row)
+
   return {
     id: row.id,
     name: row.username,
@@ -166,10 +257,8 @@ export function mapUserRowToListing(row: UserRow): FreelancerListing {
     walletAddress: row.wallet_address,
     userType: row.user_type,
     createdAt,
-    availability:
-      row.availability === 'busy' || row.availability === 'unavailable'
-        ? row.availability
-        : 'available',
+    availability: availability.status,
+    availabilityDetails: availability,
   }
 }
 
@@ -183,18 +272,13 @@ function escapeIlike(value: string): string {
 }
 
 /**
- * Build the WHERE fragment in a SINGLE sql\`\`` call so the test layer
+ * Build the WHERE fragment in a SINGLE sql`` call so the test layer
  * (and Postgres query planner) sees a predictable, stable number of
  * round-trips per request. Optional filters are activated via the standard
  * PostgreSQL `NULL/0 = 0 OR <actual condition>` pattern, which lets us
  * parameterise every value (no string interpolation, no concatenation) while
  * keeping the conditional semantics. Each filter that is "disabled" simply
  * resolves to TRUE at the row level and Postgres' planner will short-circuit.
- *
- * Why not compose via `sql\`${a} AND ${b}\``? Every nested template literal
- * is a separate `sql\`\`` invocation that the neon client must track. With
- * a single-template approach below we issue exactly one DB round-trip per
- * query, and mocking/test setup matches reality.
  */
 function buildWhereFragment(
   params: ListFreelancersParams,
@@ -205,7 +289,7 @@ function buildWhereFragment(
     : null
   const skillArray = params.skills.length > 0 ? params.skills : []
   const ratingFloor = params.minRating ?? 0
-  const availability = params.availability
+  const availabilityFilter = params.availability ?? null
 
   return sql`
     u.user_type IN ('freelancer', 'both')
@@ -228,8 +312,8 @@ function buildWhereFragment(
       OR COALESCE(u.rating, 0) >= ${ratingFloor}
     )
     AND (
-      ${availability}::text IS NULL
-      OR COALESCE(fa.status, 'available') = ${availability}
+      ${availabilityFilter}::text IS NULL
+      OR COALESCE(fa.status, ${DEFAULT_AVAILABILITY_STATUS}) = ${availabilityFilter}
     )
   `
 }
@@ -271,6 +355,8 @@ function buildOrderBy(
  * COUNT(*) OVER() query), so we get rows + total count in one shot. When the
  * main query returns zero rows (e.g. requesting a page past the end) we fall
  * back to a dedicated COUNT query so the pagination metadata stays accurate.
+ * Availability columns ride along on the same query, so filtering on
+ * availability never changes the pagination or sorting contract.
  */
 export async function listFreelancers(
   params: ListFreelancersParams,
@@ -291,7 +377,11 @@ export async function listFreelancers(
       u.rating,
       u.total_jobs_completed,
       u.created_at,
-      COALESCE(fa.status, 'available') AS availability,
+      fa.status AS availability,
+      fa.weekly_hours,
+      fa.next_available_date,
+      fa.timezone,
+      fa.max_concurrent_projects,
       COUNT(*) OVER() AS total_count
     FROM users u
     LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
@@ -360,7 +450,11 @@ export async function getFreelancerById(
       u.rating,
       u.total_jobs_completed,
       u.created_at,
-      COALESCE(fa.status, 'available') AS availability
+      fa.status AS availability,
+      fa.weekly_hours,
+      fa.next_available_date,
+      fa.timezone,
+      fa.max_concurrent_projects
     FROM users u
     LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
     WHERE u.id = ${id} AND u.user_type IN ('freelancer', 'both')
@@ -395,16 +489,16 @@ function parseOptionalRating(value: string | null): number | null {
   )
 }
 
-function parseAvailability(value: string | null): AvailabilityStatus | null {
-  if (value === null || value === '') return null
-  const candidate = value.toLowerCase()
-  if (['available', 'busy', 'unavailable'].includes(candidate)) {
-    return candidate as AvailabilityStatus
+function parseAvailabilityFilter(value: string | null): AvailabilityFilter | null {
+  if (value === null || value.trim() === '') return null
+  const parsed = AvailabilityFilterSchema.safeParse(value.trim().toLowerCase())
+  if (!parsed.success) {
+    throw new FreelancerDiscoveryError(
+      'INVALID_AVAILABILITY_FILTER',
+      `availability must be one of: ${AvailabilityFilterSchema.options.join(', ')}`,
+    )
   }
-  throw new FreelancerDiscoveryError(
-    'INVALID_AVAILABILITY',
-    'availability must be one of: available, busy, unavailable',
-  )
+  return parsed.data
 }
 
 function parseSort(value: string | null): FreelancerSortField {
@@ -451,36 +545,16 @@ function parsePage(value: string | null): number {
   return parsed
 }
 
-function parseSkills(raw: string[]): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const chunk of raw) {
-    for (const skill of chunk.split(',')) {
-      const trimmed = skill.trim()
-      if (!trimmed) continue
-      const key = trimmed.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      out.push(trimmed)
-    }
-  }
-  return out
-}
-
-/**
- * Parses and validates the search-parameters from the request URL.
- * Accepts legacy `?rating=` as a synonym for `?minRating=` so the existing
- * `/freelancers` frontend keeps working.
- */
+/** Parses `?q=`, `?skills=`, `?minRating=`, `?availability=`, sort and page params. */
 export function parseDiscoveryParams(
   searchParams: URLSearchParams,
 ): ListFreelancersParams {
-  const query = (searchParams.get('q') ?? searchParams.get('query') ?? '').trim()
-  const skills = parseSkills(searchParams.getAll('skills'))
-  const minRating = parseOptionalRating(
-    searchParams.get('minRating') ?? searchParams.get('rating'),
-  )
-  const availability = parseAvailability(searchParams.get('availability'))
+  const query = (searchParams.get('q') ?? '').trim()
+  const rawSkills = [...searchParams.getAll('skills')]
+  const skills = [...new Set(rawSkills.flatMap((value) => value.split(',')).map((s) => s.trim()).filter((s) => s.length > 0))]
+  const minRating =
+    parseOptionalRating(searchParams.get('minRating') ?? searchParams.get('rating'))
+  const availability = parseAvailabilityFilter(searchParams.get('availability'))
   const sort = parseSort(searchParams.get('sort'))
   const order = parseOrder(searchParams.get('order'))
   const limit = parseLimit(searchParams.get('limit'))
@@ -489,13 +563,7 @@ export function parseDiscoveryParams(
   return { query, skills, minRating, availability, sort, order, limit, page }
 }
 
-/**
- * Builds the JSON response shape used by GET /api/freelancers, computing
- * pagination metadata (e.g. clamping page to totalPages) so the UI gets
- * accurate counts even when callers request pages past the end. We sequence
- * the list and skills queries (instead of `Promise.all`) so that a failure on
- * the main list call short-circuits cleanly with the 503 handler.
- */
+/** Builds the full list response payload (freelancers + skills + pagination). */
 export async function buildListResponse(
   params: ListFreelancersParams,
 ): Promise<FreelancerListResponse> {

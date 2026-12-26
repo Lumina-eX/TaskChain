@@ -13,6 +13,10 @@ type RouteContext = { params: Promise<{ id: string }> }
  * Returns a detailed freelancer profile by numeric id.
  * The response includes a nested `reputation` payload when one can be loaded,
  * otherwise `reputation` is null so clients can still render the profile.
+ * The freelancer payload carries the public availability data:
+ * `availability` is the status shorthand and `availabilityDetails` holds the
+ * full approved public set (status, weeklyHours, nextAvailableDate, timezone,
+ * maxConcurrentProjects). Private schedule details are never included.
  *
  * Responses:
  *   200 { freelancer, reputation }

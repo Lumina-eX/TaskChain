@@ -69,6 +69,7 @@ function profileRow(overrides: Record<string, unknown> = {}) {
       availability_status: 'available',
       weekly_hours: 40,
       next_available_date: '2026-12-31',
+      availability_timezone: 'UTC',
       max_concurrent_projects: 3,
       completed_contracts: 9,
       ...overrides,
@@ -127,8 +128,10 @@ describe('GET /api/public/freelancers/[id]', () => {
       walletAddress: 'GABC123',
       availability: {
         status: 'available',
+        activeEngagements: 0,
         weeklyHours: 40,
         nextAvailableDate: '2026-12-31',
+        timezone: 'UTC',
         maxConcurrentProjects: 3,
       },
       ratings: { average: 4.25, reviewCount: 4, storedRating: 4.5 },
@@ -155,14 +158,49 @@ describe('GET /api/public/freelancers/[id]', () => {
   })
 
   it('reports busy when the freelancer has active engagements', async () => {
-    queueSql(profileRow({ availability_status: 'busy' }))
+    queueSql(profileRow({ availability_status: 'busy', active_engagements: 2 }))
 
     const response = await getProfile(makeRequest(), routeContext('7'))
     const { data } = await response.json()
     expect(data.availability).toEqual({
       status: 'busy',
+      activeEngagements: 2,
       weeklyHours: 40,
       nextAvailableDate: '2026-12-31',
+      timezone: 'UTC',
+      maxConcurrentProjects: 3,
+    })
+  })
+
+  it('exposes the stored IANA timezone context', async () => {
+    queueSql(
+      profileRow({ availability_timezone: 'America/New_York' }),
+    )
+
+    const response = await getProfile(makeRequest(), routeContext('7'))
+    const { data } = await response.json()
+    expect(data.availability.timezone).toBe('America/New_York')
+  })
+
+  it('applies documented availability defaults for legacy accounts', async () => {
+    queueSql(
+      profileRow({
+        availability_status: null,
+        weekly_hours: null,
+        next_available_date: null,
+        availability_timezone: null,
+        max_concurrent_projects: null,
+      }),
+    )
+
+    const response = await getProfile(makeRequest(), routeContext('7'))
+    const { data } = await response.json()
+    expect(data.availability).toEqual({
+      status: 'available',
+      activeEngagements: 0,
+      weeklyHours: 40,
+      nextAvailableDate: null,
+      timezone: 'UTC',
       maxConcurrentProjects: 3,
     })
   })
