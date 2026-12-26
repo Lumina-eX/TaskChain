@@ -177,6 +177,49 @@ describe('SorobanEventListener', () => {
     canonicalListener.stop()
   })
 
+  it('extracts resolution evidence from canonical dispute_resolved events', async () => {
+    vi.useRealTimers()
+    const canonicalListener = new SorobanEventListener({
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      networkPassphrase: 'Test SDF Network ; September 2015',
+      contractAddresses: ['CA1234'],
+      initialLedger: 500,
+    })
+    const canonicalCallback = vi.fn()
+    canonicalListener.setCallback(canonicalCallback)
+
+    mockGetEvents.mockResolvedValue({
+      events: [{
+        topic: ['DisputeResolved', 'CA-CONTRACT', '7', 'GARBITER'],
+        value: {
+          escrow_id: 'escrow-9',
+          resolver: 'GARBITER',
+          outcome: 'refund_to_client',
+          authorization_source: 'governance',
+          ledger: 4242,
+          release_to_freelancer: false,
+        },
+        ledger: 501,
+        txHash: 'tx-resolution',
+      }],
+    })
+    mockGetLatestLedger.mockResolvedValue({ sequence: 505 })
+
+    await (canonicalListener as any).poll()
+
+    expect(canonicalCallback).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'dispute_resolved',
+      milestoneId: 7,
+      outcome: 'refund_to_client',
+      releaseToFreelancer: false,
+      authorizationSource: 'governance',
+      resolver: 'GARBITER',
+      escrowId: 'escrow-9',
+      ledger: 4242,
+    }))
+    canonicalListener.stop()
+  })
+
   it('parses deadline extension events with the milestone id and new deadline', async () => {
     vi.useRealTimers()
     const canonicalListener = new SorobanEventListener({

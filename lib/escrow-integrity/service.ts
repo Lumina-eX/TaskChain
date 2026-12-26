@@ -317,7 +317,6 @@ export function compareEscrowSnapshot(input: {
   ) {
     const ledgerBehind = amount(ledger.releases) < chainReleased
       || amount(ledger.refunds) < chainRefunded
-      || applicationFunded < chainFunded
     add(
       ledgerBehind ? 'missing_application_transaction' : 'balance_mismatch',
       ledgerBehind ? 'high' : 'critical',

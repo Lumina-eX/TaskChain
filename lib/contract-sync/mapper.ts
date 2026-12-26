@@ -64,6 +64,8 @@ function resolveOutcome(data: SorobanEventPayload): 'release_to_freelancer' | 'r
   if (data.outcome === 'release_to_freelancer' || data.outcome === 'refund_to_client') {
     return data.outcome
   }
+  // Fail closed: without an explicit outcome the mirror must not guess which
+  // side the arbitration favoured, since either guess moves mirrored funds.
   return null
 }
 
