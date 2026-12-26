@@ -1,119 +1,97 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
-import { UpdateAvailabilitySchema } from '@/lib/validations/availability';
-import { updateAvailability } from '@/lib/services/freelancer-availability';
-import { ZodError } from 'zod';
+import { NextRequest, NextResponse } from 'next/server'
 
-export async function PATCH(request: NextRequest) {
-  try {
-    const session = await getServerSession(authOptions);
+import { withAuth, resolveUserIdByWallet } from '@/lib/auth/middleware'
+import {
+  AvailabilityError,
+  parseAvailabilityUpdate,
+  updateAvailability,
+} from '@/lib/freelancerAvailability'
 
-    if (!session?.user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
+export const dynamic = 'force-dynamic'
 
-    const user = session.user as {
-      id?: string;
-      role?: string;
-      freelancerId?: string;
-    };
-
-    if (user.role !== 'FREELANCER') {
-      return NextResponse.json(
-        { error: 'Forbidden: only freelancers can update availability' },
-        { status: 403 }
-      );
-    }
-
-    const freelancerId = user.freelancerId ?? user.id;
-
-    if (!freelancerId) {
-      return NextResponse.json(
-        { error: 'Forbidden: freelancer profile not found for authenticated user' },
-        { status: 403 }
-      );
-    }
-
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json(
-        { error: 'Invalid JSON body' },
-        { status: 400 }
-      );
-    }
-
-    const parsed = UpdateAvailabilitySchema.safeParse(body);
-
-    if (!parsed.success) {
-      return NextResponse.json(
-        {
-          error: 'Validation failed',
-          details: parsed.error.issues.map((issue) => ({
-            path: issue.path.join('.'),
-            message: issue.message,
-          })),
-        },
-        { status: 400 }
-      );
-    }
-
-    const data = parsed.data;
-
-    // Ownership check: if the payload targets a different freelancer, reject.
-    if (data.freelancerId && data.freelancerId !== freelancerId) {
-      return NextResponse.json(
-        { error: 'Forbidden: cannot update another freelancer\'s availability' },
-        { status: 403 }
-      );
-    }
-
-    const updated = await updateAvailability(freelancerId, data);
-
-    if (!updated) {
-      return NextResponse.json(
-        { error: 'Freelancer not found' },
-        { status: 404 }
-      );
-    }
-
-    return NextResponse.json(
-      {
-        availability: {
-          freelancerId: updated.freelancerId,
-          status: updated.status,
-          weeklyHours: updated.weeklyHours,
-          nextAvailableDate: updated.nextAvailableDate,
-          timezone: updated.timezone,
-          maxConcurrentProjects: updated.maxConcurrentProjects,
-          updatedAt: updated.updatedAt,
-        },
-      },
-      { status: 200 }
-    );
-  } catch (error) {
-    if (error instanceof ZodError) {
-      return NextResponse.json(
-        {
-          error: 'Validation failed',
-          details: error.issues.map((issue) => ({
-            path: issue.path.join('.'),
-            message: issue.message,
-          })),
-        },
-        { status: 400 }
-      );
-    }
-
-    console.error('Error updating freelancer availability:', error);
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
-  }
+function errorResponse(status: number, code: string, message: string) {
+  return NextResponse.json({ error: message, code }, {
+    status,
+    headers: { 'Cache-Control': 'no-store' },
+  })
 }
+
+/**
+ * PATCH /api/freelancers/availability
+ *
+ * Updates the authenticated freelancer's own availability preferences.
+ *
+ * Body (all fields optional; only provided fields are updated):
+ *   status                'available' | 'busy' | 'unavailable'
+ *   weeklyWorkingHours    integer 0–168
+ *   nextAvailableDate     ISO calendar date YYYY-MM-DD (today or later) or null
+ *   timezone              IANA timezone identifier (validated via Intl)
+ *   maxConcurrentProjects integer 1–20
+ *   freelancerId          optional; when present it must equal the caller's own
+ *                         user id — updates targeting another freelancer's
+ *                         record are rejected server-side with 403.
+ *
+ * Responses:
+ *   200 { availability }   — updated public availability payload
+ *   400 INVALID_AVAILABILITY / INVALID_JSON
+ *   401 AUTH_REQUIRED      — missing/invalid session token
+ *   403 FORBIDDEN          — non-freelancer account, or another freelancer's id
+ *   404 NOT_FOUND          — no freelancer profile for the authenticated user
+ *   503 AVAILABILITY_UPDATE_FAILED
+ */
+export const PATCH = withAuth(async (request: NextRequest, auth) => {
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return errorResponse(400, 'INVALID_JSON', 'Request body must be valid JSON')
+  }
+
+  try {
+    const input = parseAvailabilityUpdate(body)
+    const userId = await resolveUserIdByWallet(auth.walletAddress)
+    if (userId === null) {
+      return errorResponse(404, 'FREELANCER_NOT_FOUND', 'Freelancer account required')
+    }
+
+    // Ownership check: a payload targeting any other freelancer is rejected
+    // before a write ever runs.
+    const targetId = (body as { freelancerId?: unknown } | null)?.freelancerId
+    if (
+      targetId !== undefined &&
+      targetId !== null &&
+      Number(targetId) !== userId
+    ) {
+      return errorResponse(
+        403,
+        'FORBIDDEN',
+        "Forbidden: cannot update another freelancer's availability",
+      )
+    }
+
+    const availability = await updateAvailability(userId, userId, input)
+    return NextResponse.json(
+      { availability },
+      { headers: { 'Cache-Control': 'no-store' } },
+    )
+  } catch (error) {
+    if (error instanceof AvailabilityError) {
+      if (error.code === 'VALIDATION') {
+        return NextResponse.json(
+          {
+            error: error.message,
+            code: 'INVALID_AVAILABILITY',
+            details: error.details,
+          },
+          {
+            status: error.statusCode,
+            headers: { 'Cache-Control': 'no-store' },
+          },
+        )
+      }
+      return errorResponse(error.statusCode, error.code, error.message)
+    }
+    console.error('[PATCH /api/freelancers/availability]', error)
+    return errorResponse(503, 'AVAILABILITY_UPDATE_FAILED', 'Unable to save availability')
+  }
+})

@@ -11,6 +11,18 @@ import {
 
 export const dynamic = 'force-dynamic'
 
+/**
+ * GET/PATCH /api/freelancer/availability
+ *
+ * Authenticated freelancer self-service endpoint for availability preferences
+ * (used by the settings screen). PATCH requires the full availability object:
+ *   status ('available' | 'busy' | 'unavailable'), weeklyHours (0–168),
+ *   nextAvailableDate (YYYY-MM-DD, today or later, or null),
+ *   timezone (IANA identifier, defaults to 'UTC') and
+ *   maxConcurrentProjects (1–20).
+ * Only the caller's own record is ever read or written.
+ */
+
 function errorResponse(status: number, code: string, message: string) {
   return NextResponse.json({ error: message, code }, {
     status,

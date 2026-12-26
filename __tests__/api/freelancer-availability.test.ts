@@ -16,12 +16,12 @@ vi.mock('@/lib/auth/middleware', () => ({
 
 import { sql } from '@/lib/db'
 import { resolveUserIdByWallet } from '@/lib/auth/middleware'
+import { GET, PATCH } from '@/app/api/freelancer/availability/route'
 import {
-  GET,
-  PATCH,
-} from '@/app/api/freelancer/availability/route'
-import {
+  DEFAULT_AVAILABILITY,
+  mapAvailabilityRow,
   parseAvailabilityPayload,
+  updateAvailability,
   type FreelancerAvailability,
 } from '@/lib/freelancerAvailability'
 
@@ -39,6 +39,7 @@ const savedAvailability: FreelancerAvailability = {
   status: 'busy',
   weeklyHours: 32,
   nextAvailableDate: '2026-12-31',
+  timezone: 'America/New_York',
   maxConcurrentProjects: 4,
 }
 
@@ -55,13 +56,13 @@ describe('availability validation', () => {
     },
   )
 
-  it.each([1, 168])('accepts weekly-hours boundary %i', (weeklyHours) => {
+  it.each([0, 168])('accepts weekly-hours boundary %i', (weeklyHours) => {
     expect(
       parseAvailabilityPayload({ ...savedAvailability, weeklyHours }).weeklyHours,
     ).toBe(weeklyHours)
   })
 
-  it.each([0, 169])('rejects weekly-hours boundary %i', (weeklyHours) => {
+  it.each([-1, 169])('rejects weekly-hours boundary %i', (weeklyHours) => {
     expect(() =>
       parseAvailabilityPayload({ ...savedAvailability, weeklyHours }),
     ).toThrowError('weeklyHours')
@@ -99,6 +100,109 @@ describe('availability validation', () => {
       }),
     ).toThrowError('nextAvailableDate')
   })
+
+  it('rejects next-available dates in the past', () => {
+    const yesterday = new Date()
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1)
+    expect(() =>
+      parseAvailabilityPayload({
+        ...savedAvailability,
+        nextAvailableDate: yesterday.toISOString().slice(0, 10),
+      }),
+    ).toThrowError('nextAvailableDate')
+  })
+
+  it.each(['UTC', 'America/New_York', 'Europe/Berlin'])(
+    'accepts IANA timezone %s',
+    (timezone) => {
+      expect(parseAvailabilityPayload({ ...savedAvailability, timezone }).timezone).toBe(
+        timezone,
+      )
+    },
+  )
+
+  it.each(['Not/AZone', 'Mars/Olympus', ''])(
+    'rejects timezone %j',
+    (timezone) => {
+      expect(() =>
+        parseAvailabilityPayload({ ...savedAvailability, timezone }),
+      ).toThrowError('timezone')
+    },
+  )
+})
+
+describe('availability defaults', () => {
+  it('applies documented defaults when no availability row exists', () => {
+    expect(mapAvailabilityRow(null)).toEqual(DEFAULT_AVAILABILITY)
+    expect(mapAvailabilityRow({})).toEqual(DEFAULT_AVAILABILITY)
+  })
+
+  it('falls back field-by-field for partially populated rows', () => {
+    expect(
+      mapAvailabilityRow({ status: 'busy', weekly_hours: '12' }),
+    ).toEqual({
+      status: 'busy',
+      weeklyHours: 12,
+      nextAvailableDate: null,
+      timezone: 'UTC',
+      maxConcurrentProjects: 3,
+    })
+  })
+})
+
+describe('availability ownership', () => {
+  it('rejects updates that target another freelancer server-side', async () => {
+    await expect(updateAvailability(7, 8, { status: 'busy' })).rejects.toMatchObject({
+      name: 'AvailabilityError',
+      code: 'FORBIDDEN',
+      statusCode: 403,
+    })
+    expect(sql).not.toHaveBeenCalled()
+  })
+
+  it('rejects updates for unknown or non-freelancer accounts', async () => {
+    ;(sql as unknown as SqlMock).mockResolvedValueOnce([])
+
+    await expect(updateAvailability(7, 7, { status: 'busy' })).rejects.toMatchObject({
+      name: 'AvailabilityError',
+      code: 'NOT_FOUND',
+      statusCode: 404,
+    })
+  })
+
+  it('merges a partial update over the stored availability', async () => {
+    ;(sql as unknown as SqlMock)
+      .mockResolvedValueOnce([
+        {
+          user_type: 'freelancer',
+          status: 'available',
+          weekly_hours: 40,
+          next_available_date: null,
+          timezone: 'UTC',
+          max_concurrent_projects: 3,
+        },
+      ])
+      .mockResolvedValueOnce([])
+
+    const updated = await updateAvailability(7, 7, { weeklyHours: 10 })
+
+    expect(updated).toEqual({
+      status: 'available',
+      weeklyHours: 10,
+      nextAvailableDate: null,
+      timezone: 'UTC',
+      maxConcurrentProjects: 3,
+    })
+  })
+
+  it('surfaces field-level validation failures with structured codes', () => {
+    expect(() =>
+      parseAvailabilityPayload({ ...savedAvailability, status: 'nope' }),
+    ).toThrowError('status')
+    expect(() =>
+      parseAvailabilityPayload({ ...savedAvailability, timezone: 'Mars/Olympus' }),
+    ).toThrowError('timezone')
+  })
 })
 
 describe('availability API', () => {
@@ -109,6 +213,7 @@ describe('availability API', () => {
         status: 'busy',
         weekly_hours: 32,
         next_available_date: '2026-12-31',
+        timezone: 'America/New_York',
         max_concurrent_projects: 4,
       },
     ])
@@ -126,6 +231,7 @@ describe('availability API', () => {
           status: 'available',
           weekly_hours: 40,
           next_available_date: null,
+          timezone: 'UTC',
           max_concurrent_projects: 3,
         },
       ])
@@ -154,6 +260,7 @@ describe('availability API', () => {
           status: 'available',
           weekly_hours: 40,
           next_available_date: null,
+          timezone: 'UTC',
           max_concurrent_projects: 3,
         },
       ])

@@ -83,19 +83,24 @@ export interface PublicFreelancerProfile {
    * to verify escrow payments), and already exposed by `GET /api/freelancers`.
    */
   walletAddress: string
+  /**
+   * Public availability payload. Only the approved public fields are exposed:
+   * status, activeEngagements, weeklyHours, nextAvailableDate, timezone and
+   * maxConcurrentProjects. Private schedule details are never included.
+   */
   availability: {
     /** Stored availability status; defaults to `'available'` for legacy accounts. */
     status: AvailabilityStatus
     /** Jobs currently assigned / in progress / in review. */
     activeEngagements: number
-    /** Declared weekly working hours, `null` when not set. */
-    weeklyWorkingHours: number | null
-    /** ISO-8601 UTC timestamp of the next available date, `null` when not set. */
+    /** Declared weekly working hours (0–168); defaults to 40 when unset. */
+    weeklyHours: number
+    /** ISO calendar date (YYYY-MM-DD) of the next available date, `null` when not set. */
     nextAvailableDate: string | null
-    /** IANA timezone identifier, `null` when not set. */
-    timezone: string | null
-    /** Maximum concurrent projects the freelancer will take on, `null` when not set. */
-    maxConcurrentProjects: number | null
+    /** IANA timezone identifier; defaults to `'UTC'` when unset. */
+    timezone: string
+    /** Maximum concurrent projects the freelancer will take on (1–20); defaults to 3. */
+    maxConcurrentProjects: number
   }
   ratings: {
     /** Mean of every review's rating, 1–5, rounded to 2dp. `null` with no reviews. */
@@ -239,13 +244,9 @@ interface ProfileRow {
   availability_status: AvailabilityStatus | null
   weekly_hours: number | string | null
   next_available_date: Date | string | null
+  availability_timezone: string | null
   max_concurrent_projects: number | string | null
   completed_contracts: number
-  availability_status: string | null
-  weekly_working_hours: number | string | null
-  next_available_date: Date | string | null
-  timezone: string | null
-  max_concurrent_projects: number | string | null
 }
 
 interface CompletedContractRow {
@@ -339,12 +340,15 @@ export function mapProfileRow(row: ProfileRow): PublicFreelancerProfile {
     walletAddress: row.wallet_address,
     availability: {
       status: toAvailabilityStatus(row.availability_status),
-      activeEngagements,
-      weeklyHours: toCount(row.weekly_hours) || 40,
-      weeklyWorkingHours: toNumber(row.weekly_working_hours),
+      activeEngagements: toCount(row.active_engagements),
+      weeklyHours: toNumber(row.weekly_hours) ?? 40,
       nextAvailableDate: toIso(row.next_available_date)?.slice(0, 10) ?? null,
-      timezone: row.timezone ?? null,
-      maxConcurrentProjects: toCount(row.max_concurrent_projects) || 3,
+      timezone:
+        typeof row.availability_timezone === 'string' &&
+        row.availability_timezone.trim().length > 0
+          ? row.availability_timezone
+          : 'UTC',
+      maxConcurrentProjects: toNumber(row.max_concurrent_projects) ?? 3,
     },
     ratings: {
       average: toRating(row.average_rating),
@@ -506,14 +510,10 @@ export async function getPublicProfile(
       u.rating,
       u.total_jobs_completed,
       u.created_at,
-      u.availability_status,
-      u.weekly_working_hours,
-      u.next_available_date,
-      u.timezone,
-      u.max_concurrent_projects,
       fa.status AS availability_status,
       fa.weekly_hours,
       fa.next_available_date,
+      fa.timezone AS availability_timezone,
       fa.max_concurrent_projects,
       (
         SELECT COUNT(*)::int

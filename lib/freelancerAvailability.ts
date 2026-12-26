@@ -1,336 +1,269 @@
-import { Pool } from 'pg';
-import { sql } from '@/lib/db';
+/**
+ * Freelancer availability service.
+ *
+ * Single source of truth for availability persistence, validation and the
+ * public response shape shared by:
+ *   - GET/PATCH /api/freelancer/availability   (authenticated freelancer self-service)
+ *   - PATCH /api/freelancers/availability      (issue #287 endpoint, same behaviour)
+ *   - GET  /api/freelancers/[id]/availability  (public availability sub-resource)
+ *   - GET  /api/freelancers and /api/freelancers/[id] (discovery payloads)
+ *   - GET  /api/public/freelancers/[id]        (public profile payload)
+ *
+ * Storage model (see lib/db/migrations/013_freelancer_availability.sql):
+ *   * One row per freelancer in `freelancer_availability`, keyed by `user_id`.
+ *     Freelancers without a row receive the documented defaults below, so the
+ *     migration never backfills and existing accounts keep working.
+ *   * `status` is one of 'available' | 'busy' | 'unavailable'.
+ *   * `weekly_hours` is an integer count of hours per week, 0–168 inclusive.
+ *   * `next_available_date` is a calendar DATE with no time component. It is
+ *     interpreted in the freelancer's `timezone` when compared against "today",
+ *     and API payloads carry it as a plain YYYY-MM-DD string.
+ *   * `timezone` is an IANA timezone identifier ('UTC' by default), validated
+ *     with Intl.DateTimeFormat rather than a static list.
+ *   * `max_concurrent_projects` is an integer cap, 1–20 inclusive.
+ *
+ * Public/private field rules: only the fields of `FreelancerAvailability`
+ * below are ever returned by public endpoints. Owner-only details such as the
+ * underlying `user_id`, e-mail or account type are never part of the payload.
+ */
+
+import { sql } from '@/lib/db'
+import {
+  UpdateAvailabilitySchema,
+  type AvailabilityStatus,
+  type UpdateAvailabilityInput,
+} from '@/lib/validations'
 
 export const AVAILABILITY_STATUSES = [
   'available',
-  'partially_available',
+  'busy',
   'unavailable',
-] as const;
-export type AvailabilityStatus = (typeof AVAILABILITY_STATUSES)[number];
+] as const
+export type { AvailabilityStatus }
 
-export const MIN_WEEKLY_WORKING_HOURS = 0;
-export const MAX_WEEKLY_WORKING_HOURS = 168;
-export const MIN_WEEKLY_HOURS = 1;
-export const MAX_WEEKLY_HOURS = 168;
-export const MIN_CONCURRENT_PROJECTS = 0;
-export const MAX_CONCURRENT_PROJECTS = 20;
+/** Documented weekly-hours limits (0 means "not taking work right now"). */
+export const MIN_WEEKLY_HOURS = 0
+export const MAX_WEEKLY_HOURS = 168
 
-export interface PublicAvailability {
-  status: AvailabilityStatus;
-  weeklyWorkingHours: number;
-  nextAvailableDate: string | null;
-  timezone: string;
-  maxConcurrentProjects: number;
-}
-
-export interface AvailabilityInput {
-  status?: AvailabilityStatus;
-  weeklyWorkingHours?: number;
-  nextAvailableDate?: string | null;
-  timezone?: string;
-  maxConcurrentProjects?: number;
-}
+/** Documented concurrent-project limits. */
+export const MIN_CONCURRENT_PROJECTS = 1
+export const MAX_CONCURRENT_PROJECTS = 20
 
 export interface FreelancerAvailability {
-  status: AvailabilityStatus;
-  weeklyHours: number;
-  nextAvailableDate: string | null;
-  maxConcurrentProjects: number;
+  status: AvailabilityStatus
+  weeklyHours: number
+  nextAvailableDate: string | null
+  timezone: string
+  maxConcurrentProjects: number
 }
 
-export const DEFAULT_AVAILABILITY: PublicAvailability = {
-  status: 'available',
-  weeklyWorkingHours: 40,
-  nextAvailableDate: null,
-  timezone: 'UTC',
-  maxConcurrentProjects: 3,
-};
+/** Alias kept for callers that speak about the public payload explicitly. */
+export type PublicAvailability = FreelancerAvailability
 
-export const DEFAULT_FREELANCER_AVAILABILITY: FreelancerAvailability = {
+export interface AvailabilityInput {
+  status?: AvailabilityStatus
+  weeklyHours?: number
+  nextAvailableDate?: string | null
+  timezone?: string
+  maxConcurrentProjects?: number
+}
+
+/** Documented defaults for freelancers without stored availability data. */
+export const DEFAULT_AVAILABILITY: FreelancerAvailability = {
   status: 'available',
   weeklyHours: 40,
   nextAvailableDate: null,
+  timezone: 'UTC',
   maxConcurrentProjects: 3,
-};
+}
 
-export type AvailabilityErrorCode = 'NOT_FOUND' | 'FORBIDDEN' | 'VALIDATION';
+export type AvailabilityErrorCode = 'NOT_FOUND' | 'FORBIDDEN' | 'VALIDATION'
 
 export class AvailabilityError extends Error {
-  public readonly code: AvailabilityErrorCode;
-  public readonly statusCode: number;
-  public readonly details?: unknown;
+  public readonly statusCode: number
+  public readonly details?: unknown
 
-  constructor(code: AvailabilityErrorCode, message: string, details?: unknown) {
-    super(message);
-    this.name = 'AvailabilityError';
-    this.code = code;
-    this.details = details;
+  constructor(
+    public readonly code: AvailabilityErrorCode,
+    message: string,
+    details?: unknown,
+  ) {
+    super(message)
+    this.name = 'AvailabilityError'
     this.statusCode =
-      code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : 400;
+      code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : 400
+    this.details = details
   }
 }
 
+/** Thrown by the strict payload parser used by the PATCH endpoints. */
 export class AvailabilityValidationError extends Error {
   constructor(
     public readonly code: string,
     message: string,
   ) {
-    super(message);
-    this.name = 'AvailabilityValidationError';
+    super(message)
+    this.name = 'AvailabilityValidationError'
   }
 }
 
 interface AvailabilityRow {
-  availability_status?: string | null;
-  weekly_working_hours?: number | string | null;
-  next_available_date?: Date | string | null;
-  timezone?: string | null;
-  max_concurrent_projects?: number | string | null;
+  user_type?: string | null
+  status?: string | null
+  weekly_hours?: number | string | null
+  next_available_date?: Date | string | null
+  timezone?: string | null
+  max_concurrent_projects?: number | string | null
 }
 
-interface FreelancerAvailabilityRow {
-  user_type: string;
-  status: AvailabilityStatus | null;
-  weekly_hours: number | string | null;
-  next_available_date: Date | string | null;
-  max_concurrent_projects: number | string | null;
+function toInt(value: number | string | null | undefined, fallback: number): number {
+  if (value === null || value === undefined) return fallback
+  const parsed = typeof value === 'number' ? value : Number(value)
+  return Number.isInteger(parsed) ? parsed : fallback
 }
 
-function toNumber(value: unknown, fallback: number): number {
-  if (value === null || value === undefined) return fallback;
-  const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-}
-
-function toDateString(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
+function toDateString(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null
   if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) return null;
-    return value.toISOString().slice(0, 10);
+    return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10)
   }
-  const str = String(value).trim();
-  if (!str) return null;
-  const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
-  return match ? match[1] : null;
+  const trimmed = String(value).trim()
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/)
+  return match ? match[1] : null
 }
 
-function normalizeStatus(value: unknown): AvailabilityStatus {
-  if (
-    typeof value === 'string' &&
-    (AVAILABILITY_STATUSES as readonly string[]).includes(value)
-  ) {
-    return value as AvailabilityStatus;
-  }
-  return DEFAULT_AVAILABILITY.status;
+function toStatus(value: string | null | undefined): AvailabilityStatus {
+  return (AVAILABILITY_STATUSES as readonly string[]).includes(value ?? '')
+    ? (value as AvailabilityStatus)
+    : DEFAULT_AVAILABILITY.status
 }
 
-function isAvailabilityStatus(value: unknown): value is AvailabilityStatus {
-  return (
-    typeof value === 'string' &&
-    (AVAILABILITY_STATUSES as readonly string[]).includes(value)
-  );
-}
-
-export function mapRowToPublicAvailability(
-  row: AvailabilityRow | null | undefined
-): PublicAvailability {
-  if (!row) {
-    return { ...DEFAULT_AVAILABILITY };
-  }
+/**
+ * Maps a database row (users LEFT JOIN freelancer_availability) onto the public
+ * availability shape, applying the documented defaults for missing values so
+ * freelancers created before the availability feature behave predictably.
+ */
+export function mapAvailabilityRow(
+  row: AvailabilityRow | null | undefined,
+): FreelancerAvailability {
+  if (!row) return { ...DEFAULT_AVAILABILITY }
   return {
-    status: normalizeStatus(row.availability_status),
-    weeklyWorkingHours: toNumber(
-      row.weekly_working_hours,
-      DEFAULT_AVAILABILITY.weeklyWorkingHours
-    ),
+    status: toStatus(row.status),
+    weeklyHours: toInt(row.weekly_hours, DEFAULT_AVAILABILITY.weeklyHours),
     nextAvailableDate: toDateString(row.next_available_date),
     timezone:
-      typeof row.timezone === 'string' && row.timezone.trim()
-        ? row.timezone.trim()
+      typeof row.timezone === 'string' && row.timezone.trim().length > 0
+        ? row.timezone
         : DEFAULT_AVAILABILITY.timezone,
-    maxConcurrentProjects: toNumber(
+    maxConcurrentProjects: toInt(
       row.max_concurrent_projects,
-      DEFAULT_AVAILABILITY.maxConcurrentProjects
+      DEFAULT_AVAILABILITY.maxConcurrentProjects,
     ),
-  };
-}
-
-export function isValidTimezone(tz: string): boolean {
-  if (typeof tz !== 'string' || !tz.trim()) return false;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz });
-    return true;
-  } catch {
-    return false;
   }
 }
 
-export function isValidDateString(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  if (Number.isNaN(date.getTime())) return false;
-  return date.toISOString().slice(0, 10) === value;
+function validationError(field: string, message: string): AvailabilityValidationError {
+  return new AvailabilityValidationError(`INVALID_${field.toUpperCase()}`, message)
 }
 
-export function validateAvailabilityInput(input: AvailabilityInput): void {
-  const errors: Record<string, string> = {};
-
-  if (input.status !== undefined) {
-    if (
-      typeof input.status !== 'string' ||
-      !(AVAILABILITY_STATUSES as readonly string[]).includes(input.status)
-    ) {
-      errors.status = `status must be one of: ${AVAILABILITY_STATUSES.join(', ')}`;
-    }
-  }
-
-  if (input.weeklyWorkingHours !== undefined) {
-    const hours = input.weeklyWorkingHours;
-    if (
-      typeof hours !== 'number' ||
-      !Number.isFinite(hours) ||
-      hours < MIN_WEEKLY_WORKING_HOURS ||
-      hours > MAX_WEEKLY_WORKING_HOURS
-    ) {
-      errors.weeklyWorkingHours = `weeklyWorkingHours must be a number between ${MIN_WEEKLY_WORKING_HOURS} and ${MAX_WEEKLY_WORKING_HOURS}`;
-    }
-  }
-
-  if (input.maxConcurrentProjects !== undefined) {
-    const max = input.maxConcurrentProjects;
-    if (
-      typeof max !== 'number' ||
-      !Number.isInteger(max) ||
-      max < MIN_CONCURRENT_PROJECTS ||
-      max > MAX_CONCURRENT_PROJECTS
-    ) {
-      errors.maxConcurrentProjects = `maxConcurrentProjects must be an integer between ${MIN_CONCURRENT_PROJECTS} and ${MAX_CONCURRENT_PROJECTS}`;
-    }
-  }
-
-  if (input.nextAvailableDate !== undefined && input.nextAvailableDate !== null) {
-    if (
-      typeof input.nextAvailableDate !== 'string' ||
-      !isValidDateString(input.nextAvailableDate)
-    ) {
-      errors.nextAvailableDate = 'nextAvailableDate must be a valid ISO date (YYYY-MM-DD) or null';
-    }
-  }
-
-  if (input.timezone !== undefined) {
-    if (typeof input.timezone !== 'string' || !isValidTimezone(input.timezone)) {
-      errors.timezone = 'timezone must be a valid IANA timezone identifier';
-    }
-  }
-
-  if (Object.keys(errors).length > 0) {
-    throw new AvailabilityError('VALIDATION', 'Invalid availability input', errors);
-  }
-}
-
-function parseInteger(
-  value: unknown,
-  field: string,
-  min: number,
-  max: number,
-): number {
-  if (
-    typeof value !== 'number' ||
-    !Number.isInteger(value) ||
-    value < min ||
-    value > max
-  ) {
-    throw new AvailabilityValidationError(
-      `INVALID_${field.toUpperCase()}`,
-      `${field} must be an integer between ${min} and ${max}`,
-    );
-  }
-  return value;
-}
-
-function parseDate(value: unknown): string | null {
-  if (value === null || value === '') return null;
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new AvailabilityValidationError(
-      'INVALID_NEXT_AVAILABLE_DATE',
-      'nextAvailableDate must be a valid YYYY-MM-DD date or null',
-    );
-  }
-  const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new AvailabilityValidationError(
-      'INVALID_NEXT_AVAILABLE_DATE',
-      'nextAvailableDate must be a valid YYYY-MM-DD date or null',
-    );
-  }
-  return value;
-}
-
+/**
+ * Strict parser for full-body PATCH payloads (`/api/freelancer/availability`).
+ * `status`, `weeklyHours` and `maxConcurrentProjects` are required;
+ * `nextAvailableDate` and `timezone` are optional and fall back to their
+ * documented defaults. Every field is validated through the shared Zod schemas
+ * in `lib/validations`, including past-date and IANA-timezone checks.
+ */
 export function parseAvailabilityPayload(
   payload: unknown,
 ): FreelancerAvailability {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new AvailabilityValidationError(
-      'INVALID_AVAILABILITY',
+    throw validationError(
+      'availability',
       'Availability payload must be an object',
-    );
+    )
   }
 
-  const candidate = payload as Record<string, unknown>;
-  if (!isAvailabilityStatus(candidate.status)) {
-    throw new AvailabilityValidationError(
-      'INVALID_STATUS',
-      `status must be one of: ${AVAILABILITY_STATUSES.join(', ')}`,
-    );
-  }
+  const candidate = payload as Record<string, unknown>
 
-  return {
-    status: candidate.status,
-    weeklyHours: parseInteger(
-      candidate.weeklyHours,
-      'weeklyHours',
-      MIN_WEEKLY_HOURS,
-      MAX_WEEKLY_HOURS,
-    ),
-    nextAvailableDate: parseDate(candidate.nextAvailableDate),
-    maxConcurrentProjects: parseInteger(
-      candidate.maxConcurrentProjects,
+  if (candidate.status === undefined) {
+    throw validationError('status', 'status is required')
+  }
+  if (candidate.weeklyHours === undefined) {
+    throw validationError('weeklyHours', 'weeklyHours is required')
+  }
+  if (candidate.maxConcurrentProjects === undefined) {
+    throw validationError(
       'maxConcurrentProjects',
-      MIN_CONCURRENT_PROJECTS,
-      MAX_CONCURRENT_PROJECTS,
-    ),
-  };
-}
+      'maxConcurrentProjects is required',
+    )
+  }
 
-function toInteger(value: number | string | null, fallback: number): number {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isInteger(parsed) ? parsed : fallback;
-}
+  const parsed = UpdateAvailabilitySchema.safeParse({
+    status: candidate.status,
+    weeklyWorkingHours: candidate.weeklyHours,
+    maxConcurrentProjects: candidate.maxConcurrentProjects,
+    nextAvailableDate:
+      candidate.nextAvailableDate === undefined
+        ? null
+        : candidate.nextAvailableDate,
+    timezone: candidate.timezone ?? DEFAULT_AVAILABILITY.timezone,
+  })
 
-export function mapAvailabilityRow(
-  row: FreelancerAvailabilityRow,
-): FreelancerAvailability {
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const rawField = issue.path.length > 0 ? String(issue.path[0]) : 'availability'
+    // The API payload field is `weeklyHours`; the shared schema names it
+    // `weeklyWorkingHours`, so translate the label for error messages.
+    const field =
+      rawField === 'weeklyWorkingHours' ? 'weeklyHours' : rawField
+    throw validationError(field, `${field}: ${issue.message}`)
+  }
+
+  const data = parsed.data
   return {
-    status: isAvailabilityStatus(row.status)
-      ? row.status
-      : DEFAULT_FREELANCER_AVAILABILITY.status,
-    weeklyHours: toInteger(
-      row.weekly_hours,
-      DEFAULT_FREELANCER_AVAILABILITY.weeklyHours,
-    ),
-    nextAvailableDate: toDateString(row.next_available_date),
-    maxConcurrentProjects: toInteger(
-      row.max_concurrent_projects,
-      DEFAULT_FREELANCER_AVAILABILITY.maxConcurrentProjects,
-    ),
-  };
+    status: data.status ?? DEFAULT_AVAILABILITY.status,
+    weeklyHours: data.weeklyWorkingHours ?? DEFAULT_AVAILABILITY.weeklyHours,
+    nextAvailableDate: data.nextAvailableDate ?? null,
+    timezone: data.timezone ?? DEFAULT_AVAILABILITY.timezone,
+    maxConcurrentProjects:
+      data.maxConcurrentProjects ?? DEFAULT_AVAILABILITY.maxConcurrentProjects,
+  }
 }
 
+/**
+ * Validates a partial availability update (`/api/freelancers/availability`).
+ * Returns the normalised patch or throws `AvailabilityError('VALIDATION', …)`
+ * with per-field details suitable for a 400 response.
+ */
+export function parseAvailabilityUpdate(payload: unknown): AvailabilityInput {
+  const parsed = UpdateAvailabilitySchema.safeParse(payload)
+  if (!parsed.success) {
+    throw new AvailabilityError(
+      'VALIDATION',
+      'Invalid availability update',
+      parsed.error.issues.map((issue) => ({
+        path: issue.path.join('.'),
+        message: issue.message,
+      })),
+    )
+  }
+  const data = parsed.data as UpdateAvailabilityInput
+  const input: AvailabilityInput = {}
+  if (data.status !== undefined) input.status = data.status
+  if (data.weeklyWorkingHours !== undefined) {
+    input.weeklyHours = data.weeklyWorkingHours
+  }
+  if (data.nextAvailableDate !== undefined) {
+    input.nextAvailableDate = data.nextAvailableDate
+  }
+  if (data.timezone !== undefined) input.timezone = data.timezone
+  if (data.maxConcurrentProjects !== undefined) {
+    input.maxConcurrentProjects = data.maxConcurrentProjects
+  }
+  return input
+}
+
+/** Availability row for the authenticated user, including the account type. */
 export async function getFreelancerAvailability(
   userId: number,
 ): Promise<{ availability: FreelancerAvailability; userType: string } | null> {
@@ -340,21 +273,23 @@ export async function getFreelancerAvailability(
       fa.status,
       fa.weekly_hours,
       fa.next_available_date,
+      fa.timezone,
       fa.max_concurrent_projects
     FROM users u
     LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
     WHERE u.id = ${userId}
     LIMIT 1
-  `) as FreelancerAvailabilityRow[];
+  `) as AvailabilityRow[]
 
-  const row = rows[0];
-  if (!row) return null;
+  const row = rows[0]
+  if (!row) return null
   return {
     availability: mapAvailabilityRow(row),
-    userType: row.user_type,
-  };
+    userType: row.user_type ?? '',
+  }
 }
 
+/** Upserts a complete availability record for the given user. */
 export async function saveFreelancerAvailability(
   userId: number,
   availability: FreelancerAvailability,
@@ -365,6 +300,7 @@ export async function saveFreelancerAvailability(
       status,
       weekly_hours,
       next_available_date,
+      timezone,
       max_concurrent_projects,
       updated_at
     )
@@ -373,6 +309,7 @@ export async function saveFreelancerAvailability(
       ${availability.status},
       ${availability.weeklyHours},
       ${availability.nextAvailableDate},
+      ${availability.timezone},
       ${availability.maxConcurrentProjects},
       NOW()
     )
@@ -380,128 +317,80 @@ export async function saveFreelancerAvailability(
       status = EXCLUDED.status,
       weekly_hours = EXCLUDED.weekly_hours,
       next_available_date = EXCLUDED.next_available_date,
+      timezone = EXCLUDED.timezone,
       max_concurrent_projects = EXCLUDED.max_concurrent_projects,
       updated_at = NOW()
-  `;
+  `
 }
 
-export class FreelancerAvailabilityService {
-  private readonly pool: Pool;
-
-  constructor(pool: Pool) {
-    this.pool = pool;
-  }
-
-  async getAvailability(freelancerId: string): Promise<PublicAvailability | null> {
-    const result = await this.pool.query(
-      `SELECT availability_status,
-              weekly_working_hours,
-              next_available_date,
-              timezone,
-              max_concurrent_projects
-         FROM users
-        WHERE id = $1
-          AND role = 'freelancer'`,
-      [freelancerId]
-    );
-
-    if (result.rows.length === 0) {
-      return null;
-    }
-
-    return mapRowToPublicAvailability(result.rows[0]);
-  }
-
-  async updateAvailability(
-    userId: string,
-    freelancerId: string,
-    input: AvailabilityInput
-  ): Promise<PublicAvailability> {
-    if (!userId) {
-      throw new AvailabilityError('FORBIDDEN', 'Authentication required');
-    }
-
-    if (userId !== freelancerId) {
-      throw new AvailabilityError(
-        'FORBIDDEN',
-        'You can only update your own availability'
-      );
-    }
-
-    validateAvailabilityInput(input);
-
-    const existing = await this.pool.query(
-      `SELECT id
-         FROM users
-        WHERE id = $1
-          AND role = 'freelancer'`,
-      [freelancerId]
-    );
-
-    if (existing.rows.length === 0) {
-      throw new AvailabilityError('NOT_FOUND', 'Freelancer not found');
-    }
-
-    const updates: string[] = [];
-    const values: unknown[] = [];
-    let paramIndex = 1;
-
-    if (input.status !== undefined) {
-      updates.push(`availability_status = $${paramIndex++}`);
-      values.push(input.status);
-    }
-    if (input.weeklyWorkingHours !== undefined) {
-      updates.push(`weekly_working_hours = $${paramIndex++}`);
-      values.push(input.weeklyWorkingHours);
-    }
-    if (input.nextAvailableDate !== undefined) {
-      updates.push(`next_available_date = $${paramIndex++}`);
-      values.push(input.nextAvailableDate);
-    }
-    if (input.timezone !== undefined) {
-      updates.push(`timezone = $${paramIndex++}`);
-      values.push(input.timezone);
-    }
-    if (input.maxConcurrentProjects !== undefined) {
-      updates.push(`max_concurrent_projects = $${paramIndex++}`);
-      values.push(input.maxConcurrentProjects);
-    }
-
-    if (updates.length === 0) {
-      const current = await this.getAvailability(freelancerId);
-      if (!current) {
-        throw new AvailabilityError('NOT_FOUND', 'Freelancer not found');
-      }
-      return current;
-    }
-
-    values.push(freelancerId);
-
-    const result = await this.pool.query(
-      `UPDATE users
-          SET ${updates.join(', ')}
-        WHERE id = $${paramIndex}
-          AND role = 'freelancer'
-        RETURNING availability_status,
-                  weekly_working_hours,
-                  next_available_date,
-                  timezone,
-                  max_concurrent_projects`,
-      values
-    );
-
-    if (result.rows.length === 0) {
-      throw new AvailabilityError('NOT_FOUND', 'Freelancer not found');
-    }
-
-    return mapRowToPublicAvailability(result.rows[0]);
-  }
+/**
+ * Public availability for a freelancer id. Returns null when the id is unknown
+ * or belongs to a client-only account, so callers can answer 404 uniformly.
+ */
+export async function getAvailability(
+  freelancerId: number,
+): Promise<PublicAvailability | null> {
+  if (!Number.isInteger(freelancerId) || freelancerId <= 0) return null
+  const rows = (await sql`
+    SELECT
+      u.user_type,
+      fa.status,
+      fa.weekly_hours,
+      fa.next_available_date,
+      fa.timezone,
+      fa.max_concurrent_projects
+    FROM users u
+    LEFT JOIN freelancer_availability fa ON fa.user_id = u.id
+    WHERE u.id = ${freelancerId}
+      AND u.user_type IN ('freelancer', 'both')
+    LIMIT 1
+  `) as AvailabilityRow[]
+  return rows[0] ? mapAvailabilityRow(rows[0]) : null
 }
 
-export function createFreelancerAvailabilityService(
-  pool: Pool
-): FreelancerAvailabilityService {
-  return new FreelancerAvailabilityService(pool);
-}
+/**
+ * Ownership-checked partial update. `userId` is the authenticated user's id
+ * and `freelancerId` the record being targeted; they must match, otherwise the
+ * update is rejected server-side with a FORBIDDEN error before any write.
+ */
+export async function updateAvailability(
+  userId: number,
+  freelancerId: number,
+  input: AvailabilityInput,
+): Promise<FreelancerAvailability> {
+  if (!Number.isInteger(userId) || userId <= 0) {
+    throw new AvailabilityError('FORBIDDEN', 'Authentication required')
+  }
+  if (userId !== freelancerId) {
+    throw new AvailabilityError(
+      'FORBIDDEN',
+      'You can only update your own availability',
+    )
+  }
 
-export default FreelancerAvailabilityService;
+  const current = await getFreelancerAvailability(freelancerId)
+  if (!current) {
+    throw new AvailabilityError('NOT_FOUND', 'Freelancer not found')
+  }
+  if (!['freelancer', 'both'].includes(current.userType)) {
+    throw new AvailabilityError(
+      'FORBIDDEN',
+      'Only freelancer accounts can update availability',
+    )
+  }
+
+  const merged: FreelancerAvailability = {
+    status: input.status ?? current.availability.status,
+    weeklyHours: input.weeklyHours ?? current.availability.weeklyHours,
+    nextAvailableDate:
+      input.nextAvailableDate === undefined
+        ? current.availability.nextAvailableDate
+        : input.nextAvailableDate,
+    timezone: input.timezone ?? current.availability.timezone,
+    maxConcurrentProjects:
+      input.maxConcurrentProjects ?? current.availability.maxConcurrentProjects,
+  }
+
+  await saveFreelancerAvailability(freelancerId, merged)
+  return merged
+}

@@ -308,6 +308,16 @@ export const NextAvailableDateSchema = z
   )
 
 export const UpdateAvailabilitySchema = z.object({
+  /**
+   * Optional target identifier. When present it must match the authenticated
+   * freelancer's own user id; the route enforces this server-side so an
+   * authenticated freelancer can never update another freelancer's record.
+   */
+  freelancerId: z.coerce
+    .number()
+    .int('freelancerId must be an integer')
+    .positive('freelancerId must be positive')
+    .optional(),
   status: AvailabilityStatusSchema.optional(),
   weeklyWorkingHours: WeeklyWorkingHoursSchema.optional(),
   nextAvailableDate: NextAvailableDateSchema.nullable().optional(),
@@ -315,10 +325,12 @@ export const UpdateAvailabilitySchema = z.object({
   maxConcurrentProjects: MaxConcurrentProjectsSchema.optional(),
 })
 
-export const AvailabilityFilterSchema = z.object({
-  status: AvailabilityStatusSchema.optional(),
-})
+/**
+ * Discovery availability filter. Accepts the exact status vocabulary and is
+ * used by `GET /api/freelancers?availability=…`; anything else is a 400.
+ */
+export const AvailabilityFilterSchema = AvailabilityStatusSchema
 
 export type AvailabilityStatus = z.infer<typeof AvailabilityStatusSchema>
 export type UpdateAvailabilityInput = z.infer<typeof UpdateAvailabilitySchema>
-export type AvailabilityFilterInput = z.infer<typeof AvailabilityFilterSchema>
+export type AvailabilityFilter = z.infer<typeof AvailabilityFilterSchema>

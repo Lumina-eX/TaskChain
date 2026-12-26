@@ -1,32 +1,37 @@
 -- Migration: 012-freelancer-availability-indexes.sql
--- Purpose: Add performance indexes to support availability-based filtering
---          and sorting in freelancer discovery queries (GET /api/freelancers).
+-- Purpose: performance indexes for availability-based filtering and sorting
+--          in freelancer discovery queries (GET /api/freelancers).
 --
--- Notes:
---   * Availability data is stored on the users table:
---       - availability_status        TEXT  (e.g. 'available', 'busy', 'unavailable')
---       - weekly_working_hours       INTEGER
---       - next_available_date        DATE
---       - timezone                   TEXT
---       - max_concurrent_projects    INTEGER
---   * These indexes are additive and safe to run on existing data; existing
---     freelancer accounts receive documented defaults via the availability
---     migration, so no backfill is required here.
+-- Availability data is stored in the `freelancer_availability` table (one row
+-- per freelancer, keyed by users.id) and LEFT JOINed by discovery queries:
+--   - status                  VARCHAR(20) ('available'|'busy'|'unavailable')
+--   - weekly_hours            INTEGER (0–168)
+--   - next_available_date      DATE
+--   - timezone                TEXT (IANA identifier, default 'UTC')
+--   - max_concurrent_projects  INTEGER (1–20)
+--
+-- These statements are additive and idempotent. Existing freelancer accounts
+-- receive the documented defaults (status 'available', 40 weekly hours,
+-- timezone 'UTC', 3 concurrent projects) through COALESCE/defaults at read
+-- time, so no backfill is required here.
 
--- Partial index supporting the availability filter in GET /api/freelancers.
--- Only freelancer-capable accounts are indexed, keeping the index small and
--- focused on rows that can appear in discovery results.
-CREATE INDEX IF NOT EXISTS idx_users_freelancer_availability_status
-    ON users (availability_status)
-    WHERE user_type IN ('freelancer', 'both');
+-- Filter index: serves `WHERE COALESCE(fa.status, 'available') = $1` and the
+-- per-user availability lookups performed by the update path.
+CREATE INDEX IF NOT EXISTS idx_freelancer_availability_status
+  ON freelancer_availability (status);
 
--- Composite index supporting filtered + sorted discovery queries, e.g.
---   SELECT ... FROM users
---   WHERE user_type IN ('freelancer', 'both')
---     AND availability_status = $1
---   ORDER BY rating DESC NULLS LAST;
--- NULLS LAST matches the default discovery sort so the index can be used
--- directly for ordered scans.
-CREATE INDEX IF NOT EXISTS idx_users_freelancer_availability_rating
-    ON users (availability_status, rating DESC NULLS LAST)
-    WHERE user_type IN ('freelancer', 'both');
+CREATE INDEX IF NOT EXISTS idx_freelancer_availability_status_user
+  ON freelancer_availability (status, user_id);
+
+-- Date-based "available on or before" discovery filters.
+CREATE INDEX IF NOT EXISTS idx_freelancer_availability_next_available_date
+  ON freelancer_availability (next_available_date)
+  WHERE next_available_date IS NOT NULL;
+
+-- Partial index keeping discovery scans on freelancer-capable accounts only;
+-- pairs with the composite availability index above for filtered + sorted
+-- queries (ORDER BY u.rating DESC NULLS LAST is served by the users-side
+-- rating index created in scripts/010-freelancer-discovery-indexes.sql).
+CREATE INDEX IF NOT EXISTS idx_users_freelancer_availability_user_type
+  ON users (user_type)
+  WHERE user_type IN ('freelancer', 'both');
